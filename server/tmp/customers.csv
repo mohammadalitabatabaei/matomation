@@ -1,0 +1,5 @@
+name,email,phone,city,tags
+Ali,ali@example.com,09120000001,Tehran,"vip,crm"
+Sara,sara@example.com,09120000002,Shiraz,loyal
+Hamid,,09120000003,Tabriz,whatsapp
+NoEmailUser,noemail@example.com,,Isfahan,app

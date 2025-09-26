@@ -1,0 +1,237 @@
+// prisma/schema.prisma
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/**
+ * ============ Core ============
+ */
+
+model Customer {
+  id             String    @id @default(cuid())
+  externalId     String?
+  email          String    @unique
+  firstName      String?
+  lastName       String?
+  gender         String?
+  phone          String?
+  city           String?
+  tagsCsv        String    @default("")
+  orderCount     Int       @default(0)
+  aov            Float     @default(0)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  lastPurchaseAt DateTime?
+
+  // اگر قبلاً Event داشتید، همین اسم رو نگه دارید
+  events         Event[]
+  Message        Message[]
+  JourneyStepLog JourneyStepLog[]
+
+  @@index([email])
+}
+
+model Segment {
+  id        String   @id @default(cuid())
+  name      String
+  rulesJson Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Event {
+  id         String   @id @default(cuid())
+  customerId String
+  name       String
+  ts         DateTime @default(now())
+  payload    Json
+
+  customer Customer @relation(fields: [customerId], references: [id])
+
+  @@index([customerId, name, ts])
+}
+
+/**
+ * ============ Journeys ============
+ */
+
+enum JourneyStatus {
+  DRAFT
+  SCHEDULED
+  RUNNING
+  STOPPED
+}
+
+model Journey {
+  id         String        @id @default(cuid())
+  name       String
+  tagsCsv    String        @default("")
+  status     JourneyStatus @default(DRAFT)
+  scheduleAt DateTime?
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+
+  versions       JourneyVersion[]
+  metrics        JourneyRunMetric?
+  instances      JourneyInstance[]
+  Message        Message[]
+  JourneyStepLog JourneyStepLog[]
+}
+
+model JourneyVersion {
+  id        String   @id @default(cuid())
+  journeyId String
+  nodes     Json
+  edges     Json
+  createdAt DateTime @default(now())
+
+  journey Journey @relation(fields: [journeyId], references: [id])
+
+  @@index([journeyId, createdAt])
+}
+
+model JourneyRunMetric {
+  journeyId String   @id
+  entered   Int      @default(0)
+  active    Int      @default(0)
+  exited    Int      @default(0)
+  updatedAt DateTime @updatedAt
+
+  journey Journey @relation(fields: [journeyId], references: [id])
+}
+
+/**
+ * ============ Runtime ============
+ */
+
+enum JourneyInstanceStatus {
+  ACTIVE
+  EXITED
+  COMPLETED
+}
+
+model JourneyInstance {
+  id          String                @id @default(cuid())
+  journeyId   String
+  customerId  String
+  status      JourneyInstanceStatus @default(ACTIVE)
+  currentNode String?
+  data        Json?
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+
+  journey Journey @relation(fields: [journeyId], references: [id])
+
+  steps          JourneyStep[]
+  JourneyStepLog JourneyStepLog[]
+
+  @@index([journeyId, customerId, status])
+}
+
+enum JourneyStepStatus {
+  PENDING
+  DONE
+  ERROR
+}
+
+model JourneyStep {
+  id         String            @id @default(cuid())
+  instanceId String
+  nodeId     String
+  type       String
+  status     JourneyStepStatus @default(PENDING)
+  error      String?
+  startedAt  DateTime          @default(now())
+  finishedAt DateTime?
+
+  instance JourneyInstance @relation(fields: [instanceId], references: [id])
+
+  @@index([instanceId, nodeId, status])
+}
+
+// --------- Enums ----------
+enum Channel {
+  EMAIL
+  SMS
+}
+
+enum ChannelType {
+  EMAIL
+  SMS
+}
+
+enum MessageStatus {
+  QUEUED
+  SENT
+  FAILED
+}
+
+enum StepStatus {
+  PENDING
+  SENT
+  DONE
+  FAILED
+}
+
+// --------- Models ----------
+model Message {
+  id         String        @id @default(cuid())
+  journeyId  String
+  customerId String
+  channel    Channel
+  to         String
+  subject    String? // برای ایمیل
+  body       String
+  status     MessageStatus @default(QUEUED)
+  error      String?
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+
+  journey  Journey  @relation(fields: [journeyId], references: [id])
+  customer Customer @relation(fields: [customerId], references: [id])
+
+  @@index([journeyId, customerId, channel, status])
+}
+
+model JourneyStepLog {
+  id         String     @id @default(cuid())
+  journeyId  String
+  instanceId String
+  customerId String
+  nodeId     String
+  nodeType   String // trigger | action | delay | condition | ...
+  status     StepStatus @default(PENDING)
+  info       String?
+  error      String?
+  ts         DateTime   @default(now())
+
+  journey  Journey         @relation(fields: [journeyId], references: [id])
+  instance JourneyInstance @relation(fields: [instanceId], references: [id])
+  customer Customer        @relation(fields: [customerId], references: [id])
+
+  @@index([journeyId, instanceId, customerId, nodeId, status])
+}
+
+// ===== Templates =====
+enum TemplateType {
+  EMAIL
+  SMS
+}
+
+model Template {
+  id        String      @id @default(cuid())
+  name      String
+  channel   ChannelType
+  subject   String? // اختیاری: برای ایمیل
+  html      String? // اختیاری: برای ایمیل
+  text      String? // اختیاری: برای SMS یا متن PLAIN ایمیل
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  @@index([channel, name])
+}
