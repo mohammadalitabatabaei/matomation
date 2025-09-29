@@ -1,1011 +1,702 @@
 // src/components/JourneyCanvas.tsx
-// Clean rebuild — single source of truth for journeyId, nodes/edges state, inspector, and actions.
-
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-
-
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactFlow, {
   Background,
   Controls,
   MiniMap,
+  Handle,
+  Position,
   addEdge,
   useEdgesState,
   useNodesState,
-  MarkerType,
-  Handle,
-  Position,
-  type Connection,
-  type Edge as RFEdge,
-  type Node as RFNode,
-  type OnConnectStart,
-  type OnConnectEnd,
-  type OnSelectionChangeParams,
+  Connection,
+  Edge,
+  Node,
+  ReactFlowInstance,
+  Panel,
 } from "reactflow";
 import "reactflow/dist/style.css";
-
-import {
-  API_BASE,
-  getJourney,
-  listSegments,
-  listTemplates,
-  saveVersion,
-  startJourney,
-  stopJourney,
-  updateJourneyMeta,
-  getJourneyState,
-  debugEnter,
-} from "../lib/api";
-
-// (اختیاری) اگر فایلش را دارید فعال بماند
-import JourneyLogs from "./JourneyLogs";
-import * as api from "../lib/api";
-import { toast } from "react-hot-toast";
+import * as api from "../api";
+import NodeInspector from "./NodeInspector";
+import dagre from "dagre";
+import { useSelectedNode } from "../contexts/SelectedNodeContext";
 
 
-// --- Toast shim: اگر کتابخانه‌ای نداری، همین کافیه تا ارورها برطرف شود
-//const toast = {
-//  success: (msg: string) => console.log("✅", msg),
-//  info:    (msg: string) => console.log("ℹ️", msg),
-//  error:   (msg: string) => console.error("❌", msg),
-//};
 
 
-/* -------------------------------------------------------------------------- */
-/*                                   Types                                    */
-/* -------------------------------------------------------------------------- */
-
-type JourneyStatus = "DRAFT" | "SCHEDULED" | "RUNNING" | "STOPPED";
-
-type TriggerData =
-  | { kind: "segment"; segmentId?: string; label?: string }
-  | { kind: "event"; event?: string; label?: string };
-
-type ActionData =
-  | { kind: "sms"; templateId?: string; label?: string }
-  | { kind: "email"; templateId?: string; label?: string };
-
-type DelayData = { hours: number; label?: string };
-type ConditionData = { label?: string; expression?: string };
-
-type SegmentDTO = {
-  id: string;
-  name: string;
-  rules?: any;
-};
-
-type TemplateDTO = {
-  id: string;
-  channel: "sms" | "email";
-  name: string;
-  text?: string | null;
-  subject?: string | null;
-  html?: string | null;
-};
-
-type KPIState = {
-  running: boolean;
-  runId?: string;
-  metrics: {
-    entered: number;
-    active: number;
-    exited: number;
-    updatedAt: string | Date;
-  };
-};
-
-type JourneyDTO = {
-  journey: {
-    id: string;
-    name: string;
-    tags: string[];
-    status: JourneyStatus;
-    scheduleAt: string | null;
-    updatedAt: string;
-  };
-  version: null | { nodes: RFNode[]; edges: RFEdge[] };
-};
-
-/* -------------------------------------------------------------------------- */
-/*                                 UI helpers                                 */
-/* -------------------------------------------------------------------------- */
-
-const SectionTitle: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <div className="text-xs uppercase tracking-wide text-gray-500 mb-1">{children}</div>
+/* ========== Reusable Box UI ========== */
+const Box = ({ title, color, label }: { title: string; color: string; label: string }) => (
+  <div className={`rounded-xl border ${color} bg-white px-3 py-2 shadow-sm min-w-[200px]`}>
+    <div className="text-[11px] font-semibold mb-1">{title}</div>
+    <div className="text-[12px] text-gray-800" dir="rtl">{label}</div>
+  </div>
 );
 
-const Badge: React.FC<{ color?: "green" | "red" | "gray"; children: React.ReactNode }> = ({
-  color = "gray",
-  children,
-}) => {
-  const map: Record<string, string> = {
-    green: "bg-green-100 text-green-800",
-    red: "bg-red-100 text-red-800",
-    gray: "bg-gray-100 text-gray-800",
-  };
-  return <span className={`px-2 py-0.5 rounded text-[11px] ${map[color]}`}>{children}</span>;
-};
-
-const Button: React.FC<
-  React.ButtonHTMLAttributes<HTMLButtonElement> & { tone?: "primary" | "danger" | "ghost" }
-> = ({ children, tone = "primary", className = "", ...props }) => {
-  const cls =
-    tone === "primary"
-      ? "bg-blue-600 hover:bg-blue-700 text-white"
-      : tone === "danger"
-      ? "bg-red-600 hover:bg-red-700 text-white"
-      : "bg-gray-100 hover:bg-gray-200 text-gray-900";
+/* ========== Node Components ========== */
+function EmailNode({ data }: { data: any }) {
   return (
-    <button {...props} className={`px-3 py-1.5 rounded-md text-sm transition ${cls} ${className}`}>
-      {children}
-    </button>
-  );
-};
-
-const Box: React.FC<{ title: string; subtitle?: string }> = ({ title, subtitle }) => {
-  return (
-    <div className="rounded-2xl shadow-md bg-white border border-gray-200 p-4 w-[320px]">
-      <div className="text-sm text-gray-500 mb-1">{subtitle}</div>
-      <div className="text-2xl font-extrabold text-gray-900">{title}</div>
-    </div>
-  );
-};
-
-/* -------------------------------------------------------------------------- */
-/*                               Node renderers                               */
-/* -------------------------------------------------------------------------- */
-
-function TriggerNode(props: any) {
-  const label = props.data?.kind === "segment" ? "Trigger — Segment" : "Trigger";
-  return (
-    <div className="node trigger">
-      <Handle type="target" position={Position.Top} id="in" />
-      <Box title={label} subtitle={props.data?.label} />
-      <Handle type="source" position={Position.Bottom} id="out" />
-      <style>{`
-        .node.trigger .react-flow__handle { width: 12px; height: 12px; border-radius: 50%; background: #2563eb; }
-      `}</style>
+    <div>
+      <Box title="Email" color="border-blue-300" label={data?.label ?? "ایمیل خوش‌آمد"} />
+      <Handle type="target" position={Position.Left} />
+      <Handle type="source" position={Position.Right} />
     </div>
   );
 }
-
-function ActionNode(props: any) {
+function ConditionNode({ data }: { data: any }) {
   return (
-    <div className="node action">
-      <Handle type="target" position={Position.Top} id="in" />
-      <Box title="Action" subtitle={props.data?.label || "—"} />
-      <Handle type="source" position={Position.Bottom} id="out" />
-      <style>{`
-        .node.action .react-flow__handle { width: 10px; height: 10px; border-radius: 50%; background: #0ea5e9; }
-      `}</style>
+    <div>
+      <Box title="Condition" color="border-amber-300" label={data?.label ?? "کاربر ثبت‌نام کرده؟"} />
+      <Handle type="target" position={Position.Left} />
+      <Handle id="yes" type="source" position={Position.Bottom} />
+      <Handle id="no" type="source" position={Position.Right} />
+    </div>
+  );
+}
+function SplitNode({ data }: { data: any }) {
+  return (
+    <div>
+      <Box title="Split" color="border-sky-300" label={data?.label ?? "تقسیم به چند مسیر"} />
+      <Handle type="target" position={Position.Left} />
+      <Handle id="out1" type="source" position={Position.Top} />
+      <Handle id="out2" type="source" position={Position.Right} />
+      <Handle id="out3" type="source" position={Position.Bottom} />
+    </div>
+  );
+}
+function WaitNode({ data }: { data: any }) {
+  return (
+    <div>
+      <Box title="Wait" color="border-purple-300" label={data?.label ?? "منتظر ۱ ساعت"} />
+      <Handle type="target" position={Position.Left} />
+      <Handle type="source" position={Position.Right} />
+    </div>
+  );
+}
+function InputNode({ data }: { data: any }) {
+  return (
+    <div>
+      <Box title="Input" color="border-green-300" label={data?.label ?? "شروع"} />
+      <Handle type="source" position={Position.Right} />
+    </div>
+  );
+}
+function OutputNode({ data }: { data: any }) {
+  return (
+    <div>
+      <Box title="Output" color="border-red-300" label={data?.label ?? "پایان"} />
+      <Handle type="target" position={Position.Left} />
     </div>
   );
 }
 
-function DelayNode(props: any) {
-  return (
-    <div className="node delay">
-      <Handle type="target" position={Position.Top} id="in" />
-      <Box title="Delay" subtitle={props.data?.label || "—"} />
-      <Handle type="source" position={Position.Bottom} id="out" />
-      <style>{`
-        .node.delay .react-flow__handle { width: 10px; height: 10px; border-radius: 50%; background: #f59e0b; }
-      `}</style>
-    </div>
-  );
-}
+// ❌ این خط را کامل حذف کن (بیرون از کامپوننت ممنوع):
+// const { selectedId, setSelectedId } = useSelectedNode();
 
-function ConditionNode(props: any) {
-  return (
-    <div className="node condition">
-      <Handle type="target" position={Position.Top} id="in" />
-      <Box title="Condition" subtitle={props.data?.label || "—"} />
-      <Handle type="source" position={Position.Bottom} id="out" />
-      <style>{`
-        .node.condition .react-flow__handle { width: 10px; height: 10px; border-radius: 50%; background: #10b981; }
-      `}</style>
-    </div>
-  );
-}
+const nodeTypes = {
+  email: EmailNode,
+  condition: ConditionNode,
+  split: SplitNode,
+  wait: WaitNode,
+  input: InputNode,
+  output: OutputNode,
+} as const;
 
-/* -------------------------------------------------------------------------- */
-/*                         Helpers: ids, nodes, edges                          */
-/* -------------------------------------------------------------------------- */
+/* ========== Initial Graph ========== */
+const initialNodes: Node[] = [
+  { id: "in", type: "input", position: { x: 60, y: 280 }, data: { label: "شروع" } },
+  { id: "e1", type: "email", position: { x: 260, y: 260 }, data: { label: "ایمیل خوش‌آمد" } },
+  { id: "c1", type: "condition", position: { x: 560, y: 260 }, data: { label: "ثبت‌نام شده؟" } },
+  { id: "sp", type: "split", position: { x: 860, y: 260 }, data: { label: "A/B تست" } },
+  { id: "out", type: "output", position: { x: 1160, y: 260 }, data: { label: "پایان" } },
+];
 
-let nodeSeq = 1;
-const nextId = (p: string) => `${p}-${nodeSeq++}`;
-const center = (x = 220, y = 120) => ({ x, y });
+const initialEdges: Edge[] = [
+  { id: "in-e1", source: "in", target: "e1", animated: true, type: "smoothstep" },
+  { id: "e1-c1", source: "e1", target: "c1", animated: true, type: "smoothstep" },
+  { id: "c1-sp", source: "c1", target: "sp", animated: true, type: "smoothstep" },
+  { id: "sp-out", source: "sp", target: "out", animated: true, type: "smoothstep" },
+];
 
-function makeTriggerSegment(segment?: SegmentDTO): RFNode {
-  return {
-    id: nextId("trigger"),
-    type: "trigger",
-    position: center(240, 80),
-    data: {
-      kind: "segment",
-      segmentId: segment?.id,
-      label: segment?.name || "Segment",
-    } as TriggerData,
-  };
-}
+/* ========== Component ========== */
+export default function JourneyCanvas() {
+  const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
+  const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
+  const [title, setTitle] = useState("Journey نمونه");
+  const [busySave, setBusySave] = useState(false);
+  const [busyTrig, setBusyTrig] = useState(false);
 
-function makeActionSMS(tpl?: TemplateDTO): RFNode {
-  return {
-    id: nextId("action"),
-    type: "action",
-    position: center(240, 260),
-    data: {
-      kind: "sms",
-      templateId: tpl?.id,
-      label: tpl ? `SMS: ${tpl.name}` : "Action: ارسال SMS (نمونه)",
-    } as ActionData,
-  };
-}
 
-function makeDelay(hours = 24): RFNode {
-  return {
-    id: nextId("delay"),
-    type: "delay",
-    position: center(540, 260),
-    data: { hours, label: `${hours} ساعت Delay` } as DelayData,
-  };
-}
 
-function makeCondition(): RFNode {
-  return {
-    id: nextId("condition"),
-    type: "condition",
-    position: center(840, 260),
-    data: { label: "Condition" } as ConditionData,
-  };
-}
+  // ❗️فقط داخل کامپوننت از ref/instance استفاده می‌کنیم
+  const rf = useRef<ReactFlowInstance | null>(null);
 
-function normalizeEdge(e: any): RFEdge {
-  return {
-    id: String(e.id ?? `e-${Date.now()}`),
-    source: String(e.source),
-    target: String(e.target),
-    type: e.type || "default",
-    label: e.label,
-    sourceHandle: e.sourceHandle ?? "out",
-    targetHandle: e.targetHandle ?? "in",
-    markerEnd: { type: MarkerType.ArrowClosed, width: 20, height: 20 },
-    animated: Boolean(e.animated),
-  } as RFEdge;
-}
-
-/* -------------------------------------------------------------------------- */
-/*                             Main Canvas Component                           */
-/* -------------------------------------------------------------------------- */
-
-type Props = { id?: string };
-
-const JourneyCanvas: React.FC<Props> = ({ id: propId }) => {
-  // تعیین journeyId از prop یا querystring
-  const search =
-    typeof window !== "undefined"
-      ? new URLSearchParams(window.location.search)
-      : new URLSearchParams();
-  const queryId = search.get("id") ?? undefined;
-  const journeyId = propId ?? queryId;
-
-  // nodeTypes فقط یکبار ساخته شود
-  const nodeTypes = useMemo(
-    () => ({
-      trigger: TriggerNode,
-      action: ActionNode,
-      delay: DelayNode,
-      condition: ConditionNode,
-    }),
+  const proOptions = useMemo(() => ({ hideAttribution: true }), []);
+  const defaultEdgeOptions = useMemo(
+    () => ({ type: "smoothstep", animated: true, style: { strokeWidth: 1.5 } }),
     []
   );
 
-  const [nodes, setNodes, onNodesChange] = useNodesState<any>([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState<any>([]);
-
-  const [segments, setSegments] = useState<SegmentDTO[]>([]);
-  const [templates, setTemplates] = useState<TemplateDTO[]>([]);
-  const [journeyName, setJourneyName] = useState<string>("");
-  const [status, setStatus] = useState<JourneyStatus>("DRAFT");
-  const [scheduleAt, setScheduleAt] = useState<string | null>(null);
-
-  const [kpi, setKpi] = useState<KPIState>({
-    running: false,
-    metrics: { entered: 0, active: 0, exited: 0, updatedAt: new Date() },
+  const edgesWithValidation = useMemo(() => {
+  const nodeIds = new Set(nodes.map(n => n.id));
+  return edges.map((e) => {
+    const bad = !nodeIds.has(e.source) || !nodeIds.has(e.target);
+    const fromCondition = nodes.find(n => n.id === e.source)?.type === 'condition';
+    const missingBranch = fromCondition && !e.sourceHandle; // باید yes/no داشته باشد
+    return {
+      ...e,
+      style: {
+        ...(e.style || {}),
+        stroke: bad || missingBranch ? '#ef4444' : (e.style as any)?.stroke, // قرمز اگر مشکل
+        strokeWidth: bad || missingBranch ? 2 : (e.style as any)?.strokeWidth || 1.5,
+      },
+      markerEnd: { type: 'arrowclosed' as const, color: bad || missingBranch ? '#ef4444' : undefined },
+    };
   });
-
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selectedNode = useMemo(
-    () => nodes.find((n: any) => n.id === selectedId),
-    [nodes, selectedId]
-  );
-
-  const pollRef = useRef<number | null>(null);
-
-  // فرض: این stateها را قبلاً داری؛ اگر نداری از جایی که گراف/فرم می‌گیری جایگزین کن
-// مثلا:
-const [title, setTitle] = useState("");
-const [description, setDescription] = useState("");
-const [versionName, setVersionName] = useState("");
-const [versionNote, setVersionNote] = useState("");
-
-// برای زمان‌بندی (schedule)
-const [scheduleMode, setScheduleMode] = useState<"once" | "cron">("once");
-const [startAt, setStartAt] = useState<Date | null>(null);
-const [cronExpr, setCronExpr] = useState<string>("");
-
-// کمکی‌ها — همین‌ها جایگزین myDraft / schedObj / payload می‌شوند
-const buildDraft = () => ({
-  title,
-  description,
-  graph: { nodes, edges },
-});
-
-const buildSchedule = () => ({
-  mode: scheduleMode,                 // "once" یا "cron"
-  startAt: startAt ? startAt.toISOString() : null,
-  cron: cronExpr || null,
-  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-});
-
-const buildSavePayload = () => ({
-  name: versionName || `v-${Date.now()}`,
-  note: versionNote || "",
-  graph: { nodes, edges },
-});
-
-
-  // Debug: API base
-  useEffect(() => {
-  const metaKey = `journey:${journeyId}:meta`;
-  const verKey  = `journey:${journeyId}:version`;
-  try {
-    const meta = JSON.parse(localStorage.getItem(metaKey) || "null");
-    if (meta) {
-      if (meta.draft) setDraft(meta.draft);
-      if (meta.schedule) setSchedule(meta.schedule);
-    }
-    const ver = JSON.parse(localStorage.getItem(verKey) || "null");
-    if (ver?.payload) setVersionPayload(ver.payload);
-  } catch {}
-}, [journeyId]);
-
-
+}, [edges, nodes]);
 
   
 
-
-  /* ----------------------------- Load initial data ----------------------------- */
-  useEffect(() => {
-    (async () => {
-      try {
-        const [segs, tpls] = await Promise.all([listSegments(), listTemplates()]);
-        setSegments(segs);
-        setTemplates(tpls);
-      } catch (e) {
-        // eslint-disable-next-line no-console
-        console.warn("failed to load segments/templates", e);
-      }
-    })();
-  }, []);
-
-  useEffect(() => {
-    if (!journeyId) return;
-    (async () => {
-      try {
-        const data = (await getJourney(journeyId)) as JourneyDTO;
-        setJourneyName(data.journey.name);
-        setStatus(data.journey.status);
-        setScheduleAt(data.journey.scheduleAt);
-
-        if (data.version?.nodes && data.version.nodes.length > 0) {
-          setNodes(data.version.nodes as RFNode[]);
-        } else {
-          const seg = segments[0];
-          const trigger = seg ? makeTriggerSegment(seg) : makeTriggerSegment();
-          const action = makeActionSMS();
-          setNodes([trigger, action]);
-
-          setEdges([
-            normalizeEdge({
-              id: "e1",
-              source: trigger.id,
-              target: action.id,
-            }),
-          ]);
-        }
-
-        if (data.version?.edges) {
-          const fixed = (data.version.edges as RFEdge[]).map((e) => normalizeEdge(e));
-          setEdges(fixed);
-        }
-      } catch (e) {
-        // eslint-disable-next-line no-console
-        console.warn("failed to load journey", e);
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [journeyId]);
-
-  /* ---------------------------------- KPI poll --------------------------------- */
-  useEffect(() => {
-    if (!journeyId) return;
-    const poll = async () => {
-      try {
-        const s = await getJourneyState(journeyId);
-        setKpi({
-          running: !!s.running,
-          runId: s.runId,
-          metrics: { ...s.metrics, updatedAt: new Date() },
-        });
-      } catch (e) {
-        // ignore in UI
-      }
-    };
-
-    poll(); // first
-    if (pollRef.current) window.clearInterval(pollRef.current);
-    pollRef.current = window.setInterval(poll, 3000);
-
-    return () => {
-      if (pollRef.current) window.clearInterval(pollRef.current);
-    };
-  }, [journeyId]);
-
-  /* ---------------------------- Flow event handlers ---------------------------- */
   const onConnect = useCallback(
-    (params: Connection) => {
-      const withHandles = {
-        ...params,
-        sourceHandle: params.sourceHandle ?? "out",
-        targetHandle: params.targetHandle ?? "in",
-      } as any;
-      setEdges((eds) => addEdge(withHandles, eds));
+    (params: Edge | Connection) => setEdges((eds) => addEdge({ ...params, animated: true }, eds)),
+    [setEdges]
+  );
+
+  /* دابل‌کلیک برای افزودن Email روی بوم */
+  const onPaneClick = useCallback(
+    (e: React.MouseEvent) => {
+      if ((e as any).detail !== 2) return; // فقط دابل‌کلیک
+      if (!rf.current) return;
+      const pos = rf.current.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+      const id = `n-${Date.now()}`;
+      setNodes((nds) => [
+        ...nds,
+        { id, type: "email", position: pos, data: { label: "ایمیل جدید" } } as Node,
+      ]);
+    },
+    [setNodes]
+  );
+
+  /* افزودن نود در مرکز دید */
+  const addNode = useCallback(
+    (type: Node["type"], label: string) => {
+      const id = `n-${Date.now()}`;
+      const center = rf.current
+        ? rf.current.screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
+        : { x: 200, y: 200 };
+      setNodes((nds) => [...nds, { id, type, position: center, data: { label } } as Node]);
+    },
+    [setNodes]
+  );
+
+
+
+  const { selectedId, setSelectedId } = useSelectedNode();
+
+  const selectedNode = useMemo(
+  () => nodes.find((n) => n.id === selectedId) ?? null,
+  [nodes, selectedId]
+);
+
+const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+const selectedEdge = useMemo(
+  () => edges.find((e) => e.id === selectedEdgeId) ?? null,
+  [edges, selectedEdgeId]
+);
+
+const onSelectionChange = useCallback((params?: { nodes?: Node[]; edges?: Edge[] }) => {
+  const n = params?.nodes?.[0]?.id ?? null;
+  const e = params?.edges?.[0]?.id ?? null;
+  setSelectedId(n);
+  setSelectedEdgeId(e);
+}, [setSelectedId, setSelectedEdgeId]);
+
+
+
+    const updateSelectedLabel = useCallback((next: string) => {
+    if (!selectedNode) return;
+    const id = selectedNode.id;
+    setNodes((nds) => nds.map((n) => n.id === id ? { ...n, data: { ...n.data, label: next } } : n));
+  }, [selectedNode, setNodes]);
+
+
+
+// --- تغییر لیبل نود
+const updateNodeLabel = (id: string, next: string) => {
+  setNodes((nds) => nds.map((n) => (n.id === id ? { ...n, data: { ...n.data, label: next } } : n)));
+};
+
+const updateEdgeLabel = (id: string, next: string) => {
+  setEdges((eds) => eds.map((e) => e.id === id ? { ...e, label: next } : e));
+};
+
+// فقط برای Edgeهای وصل‌شده به نود Condition: مقدار sourceHandle را yes/no می‌کنیم
+const updateEdgeBranch = (id: string, branch: 'yes' | 'no') => {
+  setEdges((eds) => eds.map((e) => e.id === id ? { ...e, sourceHandle: branch } : e));
+};
+
+
+// --- حذف/تکثیر سریع
+const deleteSelected = useCallback(() => {
+  if (!selectedId) return;
+  setNodes((nds) => nds.filter((n) => n.id !== selectedId));
+  setEdges((eds) => eds.filter((e) => e.source !== selectedId && e.target !== selectedId));
+  setSelectedId(null);
+}, [selectedId, setNodes, setEdges]);
+
+const duplicateSelected = useCallback(() => {
+  if (!selectedNode) return;
+  const id = `n-${Date.now()}`;
+  const pos = {
+    x: (selectedNode.position?.x ?? 0) + 40,
+    y: (selectedNode.position?.y ?? 0) + 40,
+  };
+  setNodes((nds) => [
+    ...nds,
+    { ...selectedNode, id, position: pos, selected: false },
+  ]);
+}, [selectedNode, setNodes]);
+
+  /* ویرایش لیبل Edge با دابل‌کلیک روی Edge */
+  const onEdgeDoubleClick = useCallback(
+    (_: React.MouseEvent, edge: Edge) => {
+      const next = window.prompt("لیبل اتصال:", edge.label?.toString() ?? "");
+      if (next !== null) {
+        setEdges((eds) => eds.map((e) => (e.id === edge.id ? { ...e, label: next } : e)));
+      }
     },
     [setEdges]
   );
 
-  const onConnectStart: OnConnectStart = useCallback(() => {}, []);
-  const onConnectEnd: OnConnectEnd = useCallback(() => {}, []);
-
-  const onSelectionChange = useCallback((p: OnSelectionChangeParams) => {
-    const first = p.nodes?.[0]?.id ?? null;
-    setSelectedId(first);
-  }, []);
-
-/* ------------------------- Actions (buttons handlers) ------------------------- */
-
-// لزوماً edgeها را قبل از ذخیره یک‌دست می‌کنیم
-const normalizeEdge = (e: any) => ({
-  ...e,
-  sourceHandle: e?.sourceHandle ?? "out",
-  targetHandle: e?.targetHandle ?? "in",
-  animated: Boolean(e?.animated),
-});
-
-// ذخیره نسخه
-const handleSaveVersion = async () => {
-  try {
-    const versionPayload = {
-      name: versionName || 'v1',
-      graph: { nodes, edges },
-      // هر فیلد دیگری که لازم داری
+  /* حذف selection با Delete/Backspace */
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== "Delete" && ev.key !== "Backspace") return;
+      setNodes((nds) => nds.filter((n) => !n.selected));
+      setEdges((eds) => eds.filter((e) => !e.selected));
     };
-    await saveVersion(journeyId, versionPayload);
-    toast.success('Version saved');
-  } catch (e: any) {
-    toast.error(e?.message || 'Save version failed');
-  }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [setNodes, setEdges]);
+
+  /* Save / Trigger (اگر api نبود فقط لاگ می‌زند) */
+  const doSave = useCallback(async () => {
+    try {
+      setBusySave(true);
+      const payload = { title, nodes, edges };
+      if ((api as any)?.saveJourney) await (api as any).saveJourney(payload);
+      console.log("Saved:", payload);
+    } finally {
+      setBusySave(false);
+    }
+  }, [title, nodes, edges]);
+
+  const doTrigger = useCallback(async () => {
+    try {
+      setBusyTrig(true);
+      if ((api as any)?.triggerJourney) await (api as any).triggerJourney({ title });
+      console.log("Triggered:", title);
+    } finally {
+      setBusyTrig(false);
+    }
+  }, [title]);
+
+
+
+
+
+const onLabelChange = (value: string) => {
+  if (!selectedNode) return;
+  setNodes((nds) =>
+    nds.map((n) => (n.id === selectedNode.id ? { ...n, data: { ...n.data, label: value } } : n))
+  );
 };
 
-
-
-// Start
-const doStart = useCallback(async () => {
-  if (!journeyId) return;
-  try {
-    await startJourney(journeyId, {}); // بادی خالی تا 400 نگیری
-    setStatus("RUNNING");
-  } catch (err: any) {
-    console.error("start failed", err);
-    alert(`Start failed: ${err?.message || err}`);
-  }
-}, [journeyId]);
-
-// Stop
-const doStop = useCallback(async () => {
-  if (!journeyId) return;
-  try {
-    await stopJourney(journeyId, {}); // بادی خالی
-    setStatus("STOPPED");
-  } catch (err: any) {
-    console.error("stop failed", err);
-    alert(`Stop failed: ${err?.message || err}`);
-  }
-}, [journeyId]);
-
-
-
-
-const handleDraft = async () => {
-  try {
-    const draft = buildDraft();
-    await api.updateJourneyMeta(journeyId, { draft }); // یا هر روتی که داری
-    toast.success("Draft saved");
-  } catch (e) {
-    console.error(e);
-    toast.error("Draft failed");
-  }
+const deleteSelectedNode = () => {
+  if (!selectedNode) return;
+  setNodes((nds) => nds.filter((n) => n.id !== selectedNode.id));
+  setEdges((eds) => eds.filter((e) => e.source !== selectedNode.id && e.target !== selectedNode.id));
+  setSelectedId(null);
 };
 
+type CtxMenu = { x: number; y: number; nodeId: string } | null;
+const [ctx, setCtx] = useState<CtxMenu>(null);
 
-const handleSchedule = async () => {
-  try {
-    const schedule = buildSchedule();
-    await api.updateJourneyMeta(journeyId, { schedule });
-    toast.success("Scheduled");
-  } catch (e) {
-    console.error(e);
-    toast.error("Schedule failed");
-  }
+const onNodeContextMenu = useCallback((_: any, node: Node) => {
+  _.preventDefault();
+  setCtx({ x: _.clientX, y: _.clientY, nodeId: node.id });
+}, []);
+
+useEffect(() => {
+  const close = () => setCtx(null);
+  window.addEventListener("click", close);
+  return () => window.removeEventListener("click", close);
+}, []);
+
+
+
+
+// کلید ذخیره‌سازی محلی
+const LOCAL_KEY = "pma:journey";
+
+// ایمپورت از فایل JSON
+const fileInputRef = useRef<HTMLInputElement | null>(null);
+const onClickImport = () => fileInputRef.current?.click();
+
+const onImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const f = e.target.files?.[0];
+  e.target.value = ""; // اجازه‌ی ایمپورت دوباره‌ی همان فایل
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const data = JSON.parse(String(reader.result || "{}"));
+      if (!Array.isArray(data.nodes) || !Array.isArray(data.edges)) {
+        alert("قالب فایل نامعتبر است.");
+        return;
+      }
+      setTitle(typeof data.title === "string" ? data.title : "Journey");
+      setNodes(data.nodes);
+      setEdges(data.edges);
+      localStorage.setItem(LOCAL_KEY, JSON.stringify({ title: data.title, nodes: data.nodes, edges: data.edges }));
+    } catch (err) {
+      console.error(err);
+      alert("خواندن فایل ناموفق بود.");
+    }
+  };
+  reader.readAsText(f);
 };
 
+// اکسپورت به JSON
+const onExportJSON = () => {
+  const payload = { title, nodes, edges };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${title || "journey"}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
 
-
-// Rename
-const rename = useCallback(async () => {
-  if (!journeyId) return;
-  const newName = prompt("نام جرنی:", journeyName)?.trim();
-  if (!newName || newName === journeyName) return;
-
-  // Optimistic update + rollback در خطا
-  const prev = journeyName;
-  setJourneyName(newName);
+// ذخیره/لود لوکال‌استوریج
+const saveLocal = () => {
+  const payload = { title, nodes, edges };
+  localStorage.setItem(LOCAL_KEY, JSON.stringify(payload));
+  console.log("Saved to localStorage");
+};
+const loadLocal = () => {
   try {
-    await updateJourneyMeta(journeyId, { name: newName });
-  } catch (err: any) {
-    setJourneyName(prev);
-    console.error("rename failed", err);
-    alert(`Rename failed: ${err?.message || err}`);
+    const raw = localStorage.getItem(LOCAL_KEY);
+    if (!raw) return false;
+    const data = JSON.parse(raw);
+    if (!Array.isArray(data.nodes) || !Array.isArray(data.edges)) return false;
+    setTitle(typeof data.title === "string" ? data.title : "Journey");
+    setNodes(data.nodes);
+    setEdges(data.edges);
+    return true;
+  } catch {
+    return false;
   }
-}, [journeyId, journeyName]);
+};
+const clearLocalAndReset = () => {
+  localStorage.removeItem(LOCAL_KEY);
+  setTitle("Journey نمونه");
+  setNodes(initialNodes);
+  setEdges(initialEdges);
+};
+
+// لود خودکار در اولین رندر
+useEffect(() => {
+  loadLocal();
+}, []);
+useEffect(() => {
+  const t = setTimeout(() => {
+    localStorage.setItem(LOCAL_KEY, JSON.stringify({ title, nodes, edges }));
+  }, 500); // debounce
+  return () => clearTimeout(t);
+}, [title, nodes, edges]);
+
+// ---- Dagre Auto Layout ----
+type RankDir = "LR" | "TB";  // چیدمان افقی یا عمودی
+const NODE_W = 220;
+const NODE_H = 70;
+
+function getNodeSizeByType(type?: Node["type"]) {
+  // اگر خواستی برای هر تایپ اندازه متفاوت بدی، اینجا تنظیم کن
+  return { width: NODE_W, height: NODE_H };
+}
+
+function layoutWithDagre(
+  ns: Node[],
+  es: Edge[],
+  rankdir: RankDir = "LR"
+): Node[] {
+  const g = new dagre.graphlib.Graph();
+  g.setGraph({
+    rankdir,      // LR: چپ→راست  |  TB: بالا→پایین
+    nodesep: 40,  // فاصله افقی نودها
+    ranksep: 80,  // فاصله عمودی لایه‌ها
+    marginx: 20,
+    marginy: 20,
+  });
+  g.setDefaultEdgeLabel(() => ({}));
+
+  ns.forEach((n) => {
+    const { width, height } = getNodeSizeByType(n.type);
+    g.setNode(n.id, { width, height });
+  });
+  es.forEach((e) => {
+    // dagre فقط از id مبدأ/مقصد استفاده می‌کند
+    g.setEdge(e.source, e.target);
+  });
+
+  dagre.layout(g);
+
+  // موقعیت‌های جدید را روی نودها ست می‌کنیم
+  const laidOut = ns.map((n) => {
+    const pos = g.node(n.id);
+    if (!pos) return n;
+    // React Flow مختصات را از گوشه بالا-چپ می‌خواهد
+    return {
+      ...n,
+      position: { x: pos.x - NODE_W / 2, y: pos.y - NODE_H / 2 },
+      // برای کناره‌های مناسب فلش‌ها:
+      sourcePosition: rankdir === "LR" ? Position.Right : Position.Bottom,
+      targetPosition: rankdir === "LR" ? Position.Left : Position.Top,
+    };
+  });
+
+  return laidOut;
+}
+
+// دکمه‌ی اجراکننده‌ی لایوت
+const runAutoLayout = (dir: RankDir = "LR") => {
+  setNodes((curr) => {
+    const next = layoutWithDagre(curr, edges, dir);
+    // بعد از ست‌شدن، نمای گراف را فیت کنیم تا همه دیده شوند
+    requestAnimationFrame(() => {
+      rf.current?.fitView({ padding: 0.2, duration: 400 });
+    });
+    return next;
+  });
+};
+
+useEffect(() => {
+  if (rf.current) requestAnimationFrame(() => rf.current?.fitView({ padding: 0.2, duration: 300 }));
+}, []);
+
+useEffect(() => {
+  if (!rf.current) return;
+  const hasGraph = nodes.length > 0 || edges.length > 0;
+  if (!hasGraph) return;
+  const t = setTimeout(() => rf.current?.fitView({ padding: 0.2, duration: 300 }), 50);
+  return () => clearTimeout(t);
+}, [nodes, edges]);
 
 
-  /* ------------------------------- Node palette ------------------------------- */
+return (
+  <div className="relative w-full h-full min-h-0">
+  {/* Toolbar بالا-راست داخل همان کانتینر نسبی */}
+  <div className="absolute right-4 top-4 z-30 flex items-center gap-2 bg-white/90 backdrop-blur px-3 py-2 rounded-xl shadow-sm border">
+    <button
+      onClick={doTrigger}
+      disabled={busyTrig}
+      className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-sm hover:bg-emerald-700 disabled:opacity-60"
+      type="button"
+    >
+      {busyTrig ? '...' : 'Trigger'}
+    </button>
+    <button
+      onClick={doSave}
+      disabled={busySave}
+      className="px-3 py-1 rounded-lg bg-slate-800 text-white text-sm hover:bg-slate-900 disabled:opacity-60"
+      type="button"
+    >
+      {busySave ? '...' : 'Save'}
+    </button>
+  </div>
 
-  const addTriggerFromSegment = useCallback(
-    (seg: SegmentDTO) => {
-      const t = makeTriggerSegment(seg);
-      setNodes((prev) => [...prev, t]);
-    },
-    [setNodes]
-  );
-
-  const addActionFromTemplate = useCallback(
-    (tpl: TemplateDTO) => {
-      const a = makeActionSMS(tpl);
-      setNodes((prev) => [...prev, a]);
-    },
-    [setNodes]
-  );
-
-  const addDelayNode = useCallback(() => setNodes((p) => [...p, makeDelay(24)]), [setNodes]);
-  const addConditionNode = useCallback(() => setNodes((p) => [...p, makeCondition()]), [setNodes]);
-
-  /* ----------------------------- Data mutators -------------------------------- */
-
-  // آپدیت ایمن data برای یک node
-  const updateNodeData = useCallback(
-    (id: string, patch: Partial<RFNode["data"]> | ((old: any) => any)) => {
-      setNodes((prev) =>
-        prev.map((nd: any) => {
-          if (nd.id !== id) return nd;
-          const nextData =
-            typeof patch === "function" ? (patch as any)(nd.data ?? {}) : { ...(nd.data ?? {}), ...(patch as any) };
-          return { ...nd, data: nextData };
-        })
-      );
-    },
-    []
-  );
-
-  // لینک کردن دو نود
-  const linkNodes = useCallback(
-    (aId: string, bId: string) => {
-      if (!aId || !bId) return;
-      setEdges((eds) =>
-        eds.concat(
-          normalizeEdge({
-            id: `e-${aId}-${bId}`,
-            source: aId,
-            target: bId,
-            sourceHandle: "out",
-            targetHandle: "in",
-          })
-        )
-      );
-    },
-    [setEdges]
-  );
-
-  // اعمال template روی اکشن انتخاب‌شده
-  const applyTemplateToSelectedAction = useCallback(
-    (tpl: TemplateDTO) => {
-      if (!selectedId) return;
-      const nd = nodes.find((n) => n.id === selectedId);
-      if (!nd || nd.type !== "action") return;
-      updateNodeData(selectedId, {
-        kind: "sms",
-        templateId: tpl.id,
-        label: `SMS: ${tpl.name}`,
-      });
-    },
-    [nodes, selectedId, updateNodeData]
-  );
-
-  /* ---------------------------------- Layout ---------------------------------- */
-
-  const doSave = handleSaveVersion;
-const doDraft = handleDraft;
-const doSchedule = handleSchedule;
-
-  return (
-    <div className="flex w-full h-[calc(100vh-20px)]">
-      {/* Left sidebar */}
-      <div className="w-[320px] border-l border-gray-200 p-4 overflow-y-auto">
-        <div className="flex items-center justify-between mb-3">
-          <Badge color="green">{API_BASE}</Badge>
-          <Badge>
-            KPI —{" "}
-            {new Date(kpi.metrics.updatedAt).toLocaleTimeString([], {
-              hour: "2-digit",
-              minute: "2-digit",
-              second: "2-digit",
-            })}
-          </Badge>
-        </div>
-
-        {/* Journey controls */}
-        <div className="rounded-xl border p-3">
-          <SectionTitle>Journey</SectionTitle>
-          <div className="flex items-center gap-2 mb-2">
-            <Button tone="ghost" onClick={rename}>
-              تغییر نام
-            </Button>
-            <Button onClick={doSave}>ذخیره نسخه</Button>
-          </div>
-          <div className="flex items-center gap-2 mb-3">
-            <Button onClick={doStart}>Start</Button>
-            <Button tone="danger" onClick={doStop}>
-              Stop
-            </Button>
-          </div>
-          <div className="flex items-center gap-2 mb-3">
-            <Button tone="ghost" onClick={doSchedule}>
-              Schedule
-            </Button>
-            <Button tone="ghost" onClick={doDraft}>
-              Draft
-            </Button>
-          </div>
-
-          <div className="text-xs text-gray-600 mb-3">
-            وضعیت:{" "}
-            <Badge color={status === "RUNNING" ? "green" : status === "STOPPED" ? "red" : "gray"}>
-              {status}
-            </Badge>
-            {status === "SCHEDULED" && scheduleAt ? (
-              <span className="ml-2">({new Date(scheduleAt).toLocaleString()})</span>
-            ) : null}
-          </div>
-
-          <div className="text-xs text-gray-600 mb-2">KPI —</div>
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div className="p-2 rounded border">
-              <div className="text-xs text-gray-500">Exited</div>
-              <div className="text-lg font-bold">{kpi.metrics.exited}</div>
+  {/* رَپِر مستقیم ReactFlow با عرض/ارتفاع کامل */}
+  <div className="w-full h-full">
+    <ReactFlow
+      className="w-full h-full"
+      nodeTypes={nodeTypes}
+      nodes={nodes}
+      edges={edges /* یا edgesWithValidation ?? edges */}
+      onInit={(inst) => (rf.current = inst)}
+      onNodesChange={onNodesChange}
+      onEdgesChange={onEdgesChange}
+      onConnect={onConnect}
+      onPaneClick={onPaneClick}
+      onEdgeDoubleClick={onEdgeDoubleClick}
+      onSelectionChange={onSelectionChange}
+      onNodeContextMenu={onNodeContextMenu}
+      fitView
+      proOptions={proOptions}
+      defaultEdgeOptions={defaultEdgeOptions}
+      snapToGrid
+      snapGrid={[16, 16]}
+      elevateEdgesOnSelect
+      elevateNodesOnSelect
+      selectionOnDrag
+    >
+      {/* Inspector */}
+      <Panel position="top-right">
+        {selectedEdge ? (
+          <div className="rounded-xl border bg-white/95 backdrop-blur px-3 py-2 shadow-sm w-[260px]">
+            <div className="text-xs text-gray-500 mb-2">ویرایش اتصال</div>
+            <div className="text-[11px] text-gray-600 mb-1">ID: {selectedEdge.id}</div>
+            <div className="text-[11px] text-gray-600 mb-2">
+              {selectedEdge.source} → {selectedEdge.target}
             </div>
-            <div className="p-2 rounded border">
-              <div className="text-xs text-gray-500">Active</div>
-              <div className="text-lg font-bold">{kpi.metrics.active}</div>
-            </div>
-            <div className="p-2 rounded border">
-              <div className="text-xs text-gray-500">Entered</div>
-              <div className="text-lg font-bold">{kpi.metrics.entered}</div>
-            </div>
-          </div>
-        </div>
 
-        {/* Segments */}
-        <div className="rounded-xl border p-3 mt-4 mb-4">
-          <SectionTitle>Segments</SectionTitle>
-          <div className="space-y-2">
-            {segments.length === 0 && <div className="text-xs text-gray-500">سگمنتی یافت نشد.</div>}
-            {segments.map((s) => (
-              <div
-                key={s.id}
-                className="text-sm px-3 py-1.5 rounded-md border hover:bg-gray-50 cursor-pointer flex items-center justify-between"
-                onClick={() => addTriggerFromSegment(s)}
-                title="افزودن Trigger از این سگمنت"
+            <label className="text-[11px] text-gray-600">لیبل:</label>
+            <input
+              className="w-full border rounded px-2 py-1 text-sm mb-2"
+              dir="rtl"
+              value={String(selectedEdge.label ?? '')}
+              onChange={(e) => updateEdgeLabel(selectedEdge.id, e.target.value)}
+              placeholder="لیبل اتصال…"
+            />
+
+            <div className="text-[11px] text-gray-600 mb-1">شاخه‌ی شرط (اختیاری):</div>
+            <div className="flex gap-2 mb-2">
+              <button
+                type="button"
+                className={`px-2 py-1 text-xs rounded border ${selectedEdge.sourceHandle === 'yes' ? 'bg-emerald-50 border-emerald-300' : ''}`}
+                onClick={() => updateEdgeBranch(selectedEdge.id, 'yes')}
               >
-                <span className="truncate">{s.name}</span>
-                <span className="text-xs text-gray-500">+</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Templates */}
-        <div className="rounded-xl border p-3 mb-4">
-          <SectionTitle>Templates</SectionTitle>
-          <div className="space-y-2">
-            {templates.length === 0 && <div className="text-xs text-gray-500">قالبی ثبت نشده است.</div>}
-            {templates
-              .filter((t) => t.channel === "sms")
-              .map((t) => (
-                <div
-                  key={t.id}
-                  className="text-sm px-3 py-1.5 rounded-md border hover:bg-gray-50 cursor-pointer flex items-center justify-between"
-                  onClick={() =>
-                    selectedNode && selectedNode.type === "action"
-                      ? applyTemplateToSelectedAction(t)
-                      : addActionFromTemplate(t)
-                  }
-                  title={
-                    selectedNode && selectedNode.type === "action"
-                      ? "اعمال تمپلیت به اکشن انتخاب‌شده"
-                      : "افزودن Action (SMS)"
-                  }
-                >
-                  <span className="truncate">
-                    {selectedNode && selectedNode.type === "action"
-                      ? `Set template → ${t.name}`
-                      : `Action (SMS) — ${t.name}`}
-                  </span>
-                  <span className="text-xs text-gray-500">
-                    {selectedNode && selectedNode.type === "action" ? "↲" : "+"}
-                  </span>
-                </div>
-              ))}
-          </div>
-        </div>
-
-        {/* Nodes palette */}
-        <div className="rounded-xl border p-3">
-          <SectionTitle>Nodes</SectionTitle>
-          <div className="space-y-2">
-            <button
-              className="w-full text-left text-sm px-3 py-2 rounded-md border hover:bg-gray-50"
-              onClick={() => {
-                const nd = makeCondition();
-                setNodes((p) => [...p, nd]);
-                if (selectedId) linkNodes(selectedId, nd.id);
-              }}
-              title="اگر نودی انتخاب شده باشد، Condition بعد از آن وصل می‌شود"
-            >
-              + Condition
-            </button>
+                yes
+              </button>
+              <button
+                type="button"
+                className={`px-2 py-1 text-xs rounded border ${selectedEdge.sourceHandle === 'no' ? 'bg-rose-50 border-rose-300' : ''}`}
+                onClick={() => updateEdgeBranch(selectedEdge.id, 'no')}
+              >
+                no
+              </button>
+            </div>
 
             <button
-              className="w-full text-left text-sm px-3 py-2 rounded-md border hover:bg-gray-50"
+              type="button"
+              className="px-2 py-1 text-xs rounded border border-red-300 text-red-600"
               onClick={() => {
-                const nd = makeDelay(24);
-                setNodes((p) => [...p, nd]);
-                if (selectedId) linkNodes(selectedId, nd.id);
+                setEdges((eds) => eds.filter((e) => e.id !== selectedEdge.id));
+                setSelectedEdgeId(null);
               }}
-              title="اگر نودی انتخاب شده باشد، Delay بعد از آن وصل می‌شود"
             >
-              + Delay
+              حذف Edge
             </button>
           </div>
-        </div>
+        ) : selectedNode ? (
+          <div className="rounded-xl border bg-white/95 backdrop-blur px-3 py-2 shadow-sm w-[260px]">
+            <div className="text-xs text-gray-500 mb-2">ویرایش نود</div>
+            <div className="text-[11px] text-gray-600 mb-1">ID: {selectedNode.id}</div>
+            <div className="text-[11px] text-gray-600 mb-2">Type: {selectedNode.type}</div>
 
-        {/* Inspector */}
-        <div className="rounded-xl border p-3 mt-4">
-          <SectionTitle>Inspector</SectionTitle>
+            <input
+              className="w-full border rounded px-2 py-1 text-sm"
+              dir="rtl"
+              value={selectedNode.data?.label ?? ''}
+              onChange={(e) => updateNodeLabel(selectedNode.id, e.target.value)}
+              placeholder="لیبل نود…"
+            />
 
-          {!selectedNode && <div className="text-xs text-gray-500">هیچ نودی انتخاب نشده است.</div>}
-
-          {selectedNode?.type === "trigger" && (
-            <div className="space-y-2">
-              <div className="text-xs text-gray-600">Trigger (Segment)</div>
-              <select
-                className="w-full border rounded px-2 py-1 text-sm"
-                value={(selectedNode.data?.segmentId ?? "") as string}
-                onChange={(e) =>
-                  updateNodeData(selectedNode.id, (old: any) => {
-                    const seg = segments.find((s) => s.id === e.target.value);
-                    return {
-                      ...(old ?? {}),
-                      kind: "segment",
-                      segmentId: e.target.value || undefined,
-                      label: seg ? seg.name : "Segment",
-                    };
-                  })
+            <div className="flex gap-2 mt-2">
+              <button
+                type="button"
+                className="px-2 py-1 text-xs rounded border"
+                onClick={() =>
+                  setNodes((nds) =>
+                    nds.map((n) => (n.id === selectedNode.id ? { ...n, selected: false } : n))
+                  )
                 }
               >
-                <option value="">— انتخاب سگمنت —</option>
-                {segments.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          {selectedNode?.type === "action" && (
-            <div className="space-y-3">
-              <div className="text-xs text-gray-600">Action</div>
-              <div className="flex gap-2">
-                <Button
-                  tone={selectedNode.data?.kind === "sms" ? "primary" : "ghost"}
-                  onClick={() => updateNodeData(selectedNode.id, { kind: "sms" })}
-                >
-                  SMS
-                </Button>
-                <Button
-                  tone={selectedNode.data?.kind === "email" ? "primary" : "ghost"}
-                  onClick={() => updateNodeData(selectedNode.id, { kind: "email" })}
-                >
-                  Email
-                </Button>
-              </div>
-
-              <label className="block text-xs text-gray-600">Template</label>
-              <select
-                className="w-full border rounded px-2 py-1 text-sm"
-                value={(selectedNode.data?.templateId ?? "") as string}
-                onChange={(e) => {
-                  const tpl = templates.find((t) => t.id === e.target.value);
-                  updateNodeData(selectedNode.id, {
-                    templateId: e.target.value || undefined,
-                    label: tpl
-                      ? `${(tpl.channel || "").toUpperCase()}: ${tpl.name}`
-                      : selectedNode.data?.label || "Action",
-                  });
+                عدم انتخاب
+              </button>
+              <button
+                type="button"
+                className="px-2 py-1 text-xs rounded border border-red-300 text-red-600"
+                onClick={() => {
+                  setNodes((nds) => nds.filter((n) => n.id !== selectedNode.id));
+                  setEdges((eds) =>
+                    eds.filter((e) => e.source !== selectedNode.id && e.target !== selectedNode.id)
+                  );
+                  setSelectedId(null);
                 }}
               >
-                <option value="">— انتخاب قالب —</option>
-                {templates
-                  .filter((t) =>
-                    (selectedNode.data?.kind ?? "sms") === "sms" ? t.channel === "sms" : t.channel === "email"
-                  )
-                  .map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.channel.toUpperCase()} — {t.name}
-                    </option>
-                  ))}
-              </select>
-
-              <label className="block text-xs text-gray-600">Label</label>
-              <input
-                className="w-full border rounded px-2 py-1 text-sm"
-                value={selectedNode.data?.label ?? ""}
-                onChange={(e) => updateNodeData(selectedNode.id, { label: e.target.value })}
-                placeholder="برچسب اکشن"
-              />
+                حذف
+              </button>
             </div>
-          )}
-
-          {selectedNode?.type === "delay" && (
-            <div className="space-y-3">
-              <div className="text-xs text-gray-600">Delay</div>
-              <label className="block text-xs text-gray-600">Hours</label>
-              <input
-                type="number"
-                min={0}
-                className="w-full border rounded px-2 py-1 text-sm"
-                value={Number(selectedNode.data?.hours ?? 0)}
-                onChange={(e) => {
-                  const hours = Math.max(0, Number(e.target.value) || 0);
-                  updateNodeData(selectedNode.id, { hours, label: `${hours} ساعت Delay` });
-                }}
-              />
-            </div>
-          )}
-
-          {selectedNode?.type === "condition" && (
-            <div className="space-y-3">
-              <div className="text-xs text-gray-600">Condition</div>
-              <label className="block text-xs text-gray-600">Label</label>
-              <input
-                className="w-full border rounded px-2 py-1 text-sm"
-                value={(selectedNode.data?.label ?? "") as string}
-                onChange={(e) => updateNodeData(selectedNode.id, { label: e.target.value })}
-                placeholder="مثلاً: AOV > 50000"
-              />
-
-              <label className="block text-xs text-gray-600">Expression</label>
-              <input
-                className="w-full border rounded px-2 py-1 text-sm"
-                value={(selectedNode.data?.expression ?? "") as string}
-                onChange={(e) => updateNodeData(selectedNode.id, { expression: e.target.value })}
-                placeholder='مثال: customer.city == "Tehran"'
-              />
-            </div>
-          )}
-        </div>
-
-        {/* Debug enter */}
-        <div className="rounded-xl border p-3 mt-4">
-          <SectionTitle>Debug</SectionTitle>
-          <div className="flex items-center gap-2 mb-1">
-            <input
-              id="dbg-cust"
-              placeholder="Customer ID…"
-              className="px-2 py-1 border rounded text-xs w-[160px]"
-            />
-            <Button
-              tone="ghost"
-              onClick={async () => {
-                if (!journeyId) return;
-                const inp = document.getElementById("dbg-cust") as HTMLInputElement | null;
-                const cid = inp?.value?.trim();
-                if (!cid) return alert("Customer ID را وارد کنید");
-                await debugEnter(journeyId, cid);
-                alert("queued");
-              }}
-            >
-              Debug Enter
-            </Button>
           </div>
-        </div>
-
-        {/* Logs (اختیاری) */}
-        <div className="mt-4">{journeyId ? <JourneyLogs journeyId={journeyId} /> : null}</div>
-      </div>
-
-      {/* Canvas */}
-      <div className="flex-1">
-        <div className="px-6 py-3 border-b flex items-center justify-between">
-          <div className="font-bold text-gray-800">
-            {journeyName ? `JRNY — ${journeyName}` : "Journey Canvas"}
+        ) : (
+          <div className="rounded-xl border bg-white/90 px-3 py-2 text-xs text-gray-500">
+            هیچ موردی انتخاب نشده
           </div>
-          <div>
-            <Badge color={kpi.running ? "green" : "gray"}>{kpi.running ? "RUNNING" : "IDLE"}</Badge>
-          </div>
-        </div>
+        )}
+      </Panel>
 
+      <Background variant="dots" gap={22} size={1} color="#E2E8F0" />
+      <MiniMap />
+      <Controls />
+    </ReactFlow>
+  </div>
 
+  {/* کانتکست‌منو (کلیک راست) */}
+  {ctx && (
+    <div
+      className="absolute z-40 rounded-lg border bg-white shadow"
+      style={{ left: ctx.x, top: ctx.y }}
+    >
+      <button
+        type="button"
+        className="block w-full text-right px-3 py-1 text-sm hover:bg-gray-50"
+        onClick={() => {
+          const n = nodes.find((x) => x.id === ctx.nodeId);
+          if (!n) return;
+          const next = window.prompt('لیبل جدید:', n.data?.label ?? '');
+          if (next !== null) updateNodeLabel(n.id, next);
+          setCtx(null);
+        }}
+      >
+        Rename
+      </button>
 
-        <div style={{ width: "100%", height: "calc(100% - 44px)" }}>
-          <ReactFlow
-            nodes={nodes}
-            edges={edges}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
-            onConnect={onConnect}
-            onConnectStart={onConnectStart}
-            onConnectEnd={onConnectEnd}
-            onSelectionChange={onSelectionChange}
-            nodeTypes={nodeTypes}
-            onClick={handleDraft}
-            onClick={handleSchedule}
-            onClick={handleSaveVersion}
-            fitView
-            proOptions={{ hideAttribution: true }}
-          >
-            <Background />
-            <MiniMap />
-            <Controls />
-          </ReactFlow>
-        </div>
-      </div>
+      <button
+        type="button"
+        className="block w-full text-right px-3 py-1 text-sm hover:bg-gray-50"
+        onClick={() => {
+          const n = nodes.find((x) => x.id === ctx.nodeId);
+          if (!n) return;
+          const clone: Node = {
+            ...n,
+            id: `n-${Date.now()}`,
+            position: { x: n.position.x + 40, y: n.position.y + 40 },
+            selected: false,
+          };
+          setNodes((nds) => [...nds, clone]);
+          setCtx(null);
+        }}
+      >
+        Duplicate
+      </button>
 
-      {/* Styles */}
-      <style>{`
-        html, body, #root { height: 100%; }
-        .react-flow__panel.react-flow__attribution { display: none !important; }
-        .node .react-flow__handle { border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,0.08); }
-      `}</style>
+      <button
+        type="button"
+        className="block w-full text-right px-3 py-1 text-sm text-red-600 hover:bg-red-50"
+        onClick={() => {
+          setNodes((nds) => nds.filter((n) => n.id !== ctx.nodeId));
+          setEdges((eds) =>
+            eds.filter((e) => e.source !== ctx.nodeId && e.target !== ctx.nodeId)
+          );
+          if (selectedId === ctx.nodeId) setSelectedId(null);
+          setCtx(null);
+        }}
+      >
+        Delete
+      </button>
     </div>
-  );
-};
-
-export default JourneyCanvas;
+  )}
+</div>
+);
+}

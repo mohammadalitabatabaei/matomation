@@ -1,0 +1,436 @@
+{
+  "segments": [
+    {
+      "id": "all",
+      "name": "All Users"
+    },
+    {
+      "id": "vip",
+      "name": "VIP"
+    }
+  ],
+  "templates": [
+    {
+      "id": "welcome-email",
+      "type": "email",
+      "name": "ایمیل خوش‌آمد"
+    },
+    {
+      "id": "welcome-sms",
+      "type": "sms",
+      "name": "SMS خوش‌آمد"
+    }
+  ],
+  "journeys": {
+    "cmfthj4vq00028qecth21gqug": {
+      "id": "cmfthj4vq00028qecth21gqug",
+      "name": "Welcome Journey",
+      "nodes": [
+        {
+          "id": "in",
+          "type": "input",
+          "data": {
+            "label": "شروع"
+          },
+          "position": {
+            "x": 100,
+            "y": 180
+          },
+          "width": 150,
+          "height": 79
+        },
+        {
+          "id": "email1",
+          "type": "email",
+          "data": {
+            "label": "ایمیل خوش‌آمد"
+          },
+          "position": {
+            "x": 380,
+            "y": 160
+          },
+          "width": 182,
+          "height": 63
+        },
+        {
+          "id": "cond1",
+          "type": "condition",
+          "data": {
+            "label": "Is VIP?"
+          },
+          "position": {
+            "x": 650,
+            "y": 160
+          },
+          "width": 182,
+          "height": 60,
+          "selected": false,
+          "dragging": false
+        },
+        {
+          "id": "split1",
+          "type": "split",
+          "data": {
+            "label": "A/B 50-50"
+          },
+          "position": {
+            "x": 870,
+            "y": 440
+          },
+          "width": 182,
+          "height": 60,
+          "selected": true,
+          "positionAbsolute": {
+            "x": 870,
+            "y": 440
+          },
+          "dragging": false
+        },
+        {
+          "id": "out",
+          "type": "output",
+          "data": {
+            "label": "پایان"
+          },
+          "position": {
+            "x": 1060,
+            "y": 180
+          },
+          "width": 150,
+          "height": 79
+        },
+        {
+          "id": "77071fa4-726a-4308-b785-fcc14c397da1",
+          "type": "condition",
+          "data": {
+            "label": "Is VIP?"
+          },
+          "position": {
+            "x": 460,
+            "y": 300
+          },
+          "width": 182,
+          "height": 60,
+          "selected": false,
+          "positionAbsolute": {
+            "x": 460,
+            "y": 300
+          },
+          "dragging": false
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "source": "in",
+          "target": "email1",
+          "animated": true
+        },
+        {
+          "id": "e2",
+          "source": "email1",
+          "target": "cond1",
+          "animated": true
+        },
+        {
+          "id": "e3",
+          "source": "cond1",
+          "target": "split1",
+          "animated": true,
+          "sourceHandle": "true"
+        },
+        {
+          "id": "e4",
+          "source": "split1",
+          "target": "out",
+          "animated": true
+        },
+        {
+          "type": "smoothstep",
+          "markerEnd": {
+            "type": "arrowclosed"
+          },
+          "source": "in",
+          "sourceHandle": "out",
+          "target": "77071fa4-726a-4308-b785-fcc14c397da1",
+          "targetHandle": "in",
+          "animated": true,
+          "id": "reactflow__edge-inout-77071fa4-726a-4308-b785-fcc14c397da1in"
+        },
+        {
+          "type": "smoothstep",
+          "markerEnd": {
+            "type": "arrowclosed"
+          },
+          "source": "77071fa4-726a-4308-b785-fcc14c397da1",
+          "sourceHandle": "true",
+          "target": "cond1",
+          "targetHandle": "in",
+          "animated": true,
+          "id": "reactflow__edge-77071fa4-726a-4308-b785-fcc14c397da1true-cond1in"
+        }
+      ],
+      "updatedAt": "2025-09-26T20:42:27.378Z"
+    },
+    "undefined": {
+      "id": "undefined",
+      "name": "Welcome Journey",
+      "nodes": [
+        {
+          "id": "in",
+          "type": "input",
+          "position": {
+            "x": 60,
+            "y": 280
+          },
+          "data": {
+            "label": "شروع"
+          },
+          "width": 150,
+          "height": 53
+        },
+        {
+          "id": "e1",
+          "type": "email",
+          "position": {
+            "x": 260,
+            "y": 260
+          },
+          "data": {
+            "label": "ایمیل خوش‌آمد"
+          },
+          "width": 81,
+          "height": 39
+        },
+        {
+          "id": "c1",
+          "type": "condition",
+          "position": {
+            "x": 560,
+            "y": 260
+          },
+          "data": {
+            "label": "ثبت‌نام شده؟"
+          },
+          "width": 69,
+          "height": 39
+        },
+        {
+          "id": "sp",
+          "type": "split",
+          "position": {
+            "x": 860,
+            "y": 260
+          },
+          "data": {
+            "label": "A/B تست"
+          },
+          "width": 57,
+          "height": 39
+        },
+        {
+          "id": "out",
+          "type": "output",
+          "position": {
+            "x": 1160,
+            "y": 260
+          },
+          "data": {
+            "label": "پایان"
+          },
+          "width": 150,
+          "height": 53
+        }
+      ],
+      "edges": [
+        {
+          "id": "in-e1",
+          "source": "in",
+          "target": "e1",
+          "animated": true,
+          "type": "smoothstep"
+        },
+        {
+          "id": "e1-c1",
+          "source": "e1",
+          "target": "c1",
+          "animated": true,
+          "type": "smoothstep"
+        },
+        {
+          "id": "c1-sp",
+          "source": "c1",
+          "target": "sp",
+          "animated": true,
+          "type": "smoothstep"
+        },
+        {
+          "id": "sp-out",
+          "source": "sp",
+          "target": "out",
+          "animated": true,
+          "type": "smoothstep"
+        }
+      ],
+      "updatedAt": "2025-09-29T06:59:39.072Z"
+    }
+  },
+  "logs": {
+    "cmfthj4vq00028qecth21gqug": [
+      {
+        "ts": "2025-09-26T20:42:23.956Z",
+        "level": "INFO",
+        "msg": "triggered"
+      },
+      {
+        "ts": "2025-09-26T20:42:25.158Z",
+        "level": "INFO",
+        "msg": "completed"
+      },
+      {
+        "ts": "2025-09-26T20:42:26.581Z",
+        "level": "INFO",
+        "msg": "journey updated"
+      },
+      {
+        "ts": "2025-09-26T20:42:27.378Z",
+        "level": "INFO",
+        "msg": "journey updated"
+      }
+    ],
+    "undefined": [
+      {
+        "ts": "2025-09-26T20:58:44.511Z",
+        "level": "INFO",
+        "msg": "journey updated"
+      },
+      {
+        "ts": "2025-09-26T21:05:07.621Z",
+        "level": "INFO",
+        "msg": "journey updated"
+      },
+      {
+        "ts": "2025-09-27T10:36:40.101Z",
+        "level": "INFO",
+        "msg": "journey updated"
+      },
+      {
+        "ts": "2025-09-27T10:36:43.296Z",
+        "level": "INFO",
+        "msg": "journey updated"
+      },
+      {
+        "ts": "2025-09-28T21:10:44.834Z",
+        "level": "INFO",
+        "msg": "journey updated"
+      },
+      {
+        "ts": "2025-09-29T06:59:39.072Z",
+        "level": "INFO",
+        "msg": "journey updated"
+      }
+    ],
+    "[object Object]": [
+      {
+        "ts": "2025-09-26T20:58:45.476Z",
+        "level": "INFO",
+        "msg": "triggered"
+      },
+      {
+        "ts": "2025-09-26T20:58:46.678Z",
+        "level": "INFO",
+        "msg": "completed"
+      },
+      {
+        "ts": "2025-09-26T21:05:08.255Z",
+        "level": "INFO",
+        "msg": "triggered"
+      },
+      {
+        "ts": "2025-09-26T21:05:09.458Z",
+        "level": "INFO",
+        "msg": "completed"
+      },
+      {
+        "ts": "2025-09-27T10:36:40.746Z",
+        "level": "INFO",
+        "msg": "triggered"
+      },
+      {
+        "ts": "2025-09-27T10:36:41.948Z",
+        "level": "INFO",
+        "msg": "completed"
+      },
+      {
+        "ts": "2025-09-28T10:54:05.489Z",
+        "level": "INFO",
+        "msg": "triggered"
+      },
+      {
+        "ts": "2025-09-28T10:54:06.692Z",
+        "level": "INFO",
+        "msg": "completed"
+      },
+      {
+        "ts": "2025-09-28T21:10:44.115Z",
+        "level": "INFO",
+        "msg": "triggered"
+      },
+      {
+        "ts": "2025-09-28T21:10:45.318Z",
+        "level": "INFO",
+        "msg": "completed"
+      },
+      {
+        "ts": "2025-09-29T06:59:39.897Z",
+        "level": "INFO",
+        "msg": "triggered"
+      },
+      {
+        "ts": "2025-09-29T06:59:40.379Z",
+        "level": "INFO",
+        "msg": "triggered"
+      },
+      {
+        "ts": "2025-09-29T06:59:40.578Z",
+        "level": "INFO",
+        "msg": "triggered"
+      },
+      {
+        "ts": "2025-09-29T06:59:40.763Z",
+        "level": "INFO",
+        "msg": "triggered"
+      },
+      {
+        "ts": "2025-09-29T06:59:41.099Z",
+        "level": "INFO",
+        "msg": "completed"
+      },
+      {
+        "ts": "2025-09-29T06:59:41.581Z",
+        "level": "INFO",
+        "msg": "completed"
+      },
+      {
+        "ts": "2025-09-29T06:59:41.780Z",
+        "level": "INFO",
+        "msg": "completed"
+      },
+      {
+        "ts": "2025-09-29T06:59:41.966Z",
+        "level": "INFO",
+        "msg": "completed"
+      }
+    ]
+  },
+  "state": {
+    "cmfthj4vq00028qecth21gqug": {
+      "status": "idle",
+      "ts": "2025-09-26T20:42:25.158Z"
+    },
+    "[object Object]": {
+      "status": "idle",
+      "ts": "2025-09-29T06:59:41.966Z"
+    }
+  }
+}
