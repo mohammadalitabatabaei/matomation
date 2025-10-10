@@ -17,6 +17,7 @@ import ReactFlow, {
 } from "reactflow";
 import "reactflow/dist/style.css";
 import * as api from "../api";
+// import { saveJourney, triggerJourney, getJourney, type JourneyPayload } from "../api";
 import NodeInspector from "./NodeInspector";
 import dagre from "dagre";
 import { useSelectedNode } from "../contexts/SelectedNodeContext";
@@ -279,26 +280,62 @@ const duplicateSelected = useCallback(() => {
   }, [setNodes, setEdges]);
 
   /* Save / Trigger (اگر api نبود فقط لاگ می‌زند) */
-  const doSave = useCallback(async () => {
+  const [journeyId, setJourneyId] = useState<string | undefined>(() => {
+    const q = new URLSearchParams(location.search);
+    return q.get("id") || undefined;
+  });
+
+  const doSave = async () => {
+    setBusySave(true);
     try {
-      setBusySave(true);
-      const payload = { title, nodes, edges };
-      if ((api as any)?.saveJourney) await (api as any).saveJourney(payload);
-      console.log("Saved:", payload);
+      const payload = { id: journeyId, title, nodes, edges };
+      if (api.saveJourney) {
+        const res = await api.saveJourney(payload);
+        if (res?.id && res.id !== journeyId) {
+          setJourneyId(res.id);
+          window.history.replaceState(null, "", `?id=${res.id}`);
+        }
+      }
     } finally {
       setBusySave(false);
     }
-  }, [title, nodes, edges]);
+  };
 
-  const doTrigger = useCallback(async () => {
+  const doTrigger = async () => {
+    if (!journeyId) {
+      await doSave();
+    }
+    if (!journeyId) return;
+
+    setBusyTrig(true);
     try {
-      setBusyTrig(true);
-      if ((api as any)?.triggerJourney) await (api as any).triggerJourney({ title });
-      console.log("Triggered:", title);
+      if (api.triggerJourney) await api.triggerJourney({ id: journeyId });
+      console.log("Triggered:", journeyId);
     } finally {
       setBusyTrig(false);
     }
-  }, [title]);
+  };
+
+// لود اولیه از سرور اگر id هست
+useEffect(() => {
+  let mounted = true;
+  (async () => {
+    if (!journeyId) return;
+    try {
+      const j = await api.getJourney(journeyId);
+      if (!mounted) return;
+      setTitle(j.title || "Journey");
+      setNodes(Array.isArray(j.nodes) ? j.nodes : []);
+      setEdges(Array.isArray(j.edges) ? j.edges : []);
+      // بعد از ست شدن، FitView کن که دیده شود:
+      setTimeout(() => rf.current?.fitView?.({ padding: 0.2 }), 0);
+    } catch (e) {
+      console.error(e);
+      alert("لود جرنی ناموفق بود.");
+    }
+  })();
+  return () => { mounted = false; };
+}, [journeyId, setNodes, setEdges]);
 
 
 
@@ -493,210 +530,191 @@ useEffect(() => {
   return () => clearTimeout(t);
 }, [nodes, edges]);
 
-
 return (
   <div className="relative w-full h-full min-h-0">
-  {/* Toolbar بالا-راست داخل همان کانتینر نسبی */}
-  <div className="absolute right-4 top-4 z-30 flex items-center gap-2 bg-white/90 backdrop-blur px-3 py-2 rounded-xl shadow-sm border">
-    <button
-      onClick={doTrigger}
-      disabled={busyTrig}
-      className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-sm hover:bg-emerald-700 disabled:opacity-60"
-      type="button"
-    >
-      {busyTrig ? '...' : 'Trigger'}
-    </button>
-    <button
-      onClick={doSave}
-      disabled={busySave}
-      className="px-3 py-1 rounded-lg bg-slate-800 text-white text-sm hover:bg-slate-900 disabled:opacity-60"
-      type="button"
-    >
-      {busySave ? '...' : 'Save'}
-    </button>
-  </div>
+    {/* رَپر ReactFlow با عرض/ارتفاع کامل */}
+    <div style={{ width: "100%", height: "100%" }}>
+      {/* نوار ابزار شناور داخل کانواس */}
+      <div className="canvas-toolbar">
+        <button onClick={doSave} disabled={busySave} className="btn" type="button">
+          {busySave ? "Saving…" : "Save"}
+        </button>
+        <button onClick={doTrigger} disabled={busyTrig} className="btn primary" type="button">
+          {busyTrig ? "…" : "Trigger"}
+        </button>
+      </div>
 
-  {/* رَپِر مستقیم ReactFlow با عرض/ارتفاع کامل */}
-  <div className="w-full h-full">
-    <ReactFlow
-      className="w-full h-full"
-      nodeTypes={nodeTypes}
-      nodes={nodes}
-      edges={edges /* یا edgesWithValidation ?? edges */}
-      onInit={(inst) => (rf.current = inst)}
-      onNodesChange={onNodesChange}
-      onEdgesChange={onEdgesChange}
-      onConnect={onConnect}
-      onPaneClick={onPaneClick}
-      onEdgeDoubleClick={onEdgeDoubleClick}
-      onSelectionChange={onSelectionChange}
-      onNodeContextMenu={onNodeContextMenu}
-      fitView
-      proOptions={proOptions}
-      defaultEdgeOptions={defaultEdgeOptions}
-      snapToGrid
-      snapGrid={[16, 16]}
-      elevateEdgesOnSelect
-      elevateNodesOnSelect
-      selectionOnDrag
-    >
-      {/* Inspector */}
-      <Panel position="top-right">
-        {selectedEdge ? (
-          <div className="rounded-xl border bg-white/95 backdrop-blur px-3 py-2 shadow-sm w-[260px]">
-            <div className="text-xs text-gray-500 mb-2">ویرایش اتصال</div>
-            <div className="text-[11px] text-gray-600 mb-1">ID: {selectedEdge.id}</div>
-            <div className="text-[11px] text-gray-600 mb-2">
-              {selectedEdge.source} → {selectedEdge.target}
-            </div>
+      <ReactFlow
+        className="w-full h-full"
+        nodeTypes={nodeTypes}
+        nodes={nodes}
+        edges={edges}
+        onInit={(inst) => (rf.current = inst)}
+        onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
+        onConnect={onConnect}
+        onPaneClick={onPaneClick}
+        onEdgeDoubleClick={onEdgeDoubleClick}
+        onSelectionChange={onSelectionChange}
+        onNodeContextMenu={onNodeContextMenu}
+        fitView
+        proOptions={proOptions}
+        defaultEdgeOptions={defaultEdgeOptions}
+        snapToGrid
+        snapGrid={[16, 16]}
+        elevateEdgesOnSelect
+        elevateNodesOnSelect
+        selectionOnDrag
+      >
+        {/* Inspector */}
+        <Panel className="rf-panel" position="top-right">
+          {selectedEdge ? (
+            <div className="rounded-xl border bg-white/95 backdrop-blur px-3 py-2 shadow-sm w-[260px]">
+              <div className="text-xs text-gray-500 mb-2">ویرایش اتصال</div>
+              <div className="text-[11px] text-gray-600 mb-1">ID: {selectedEdge.id}</div>
+              <div className="text-[11px] text-gray-600 mb-2">
+                {selectedEdge.source} → {selectedEdge.target}
+              </div>
 
-            <label className="text-[11px] text-gray-600">لیبل:</label>
-            <input
-              className="w-full border rounded px-2 py-1 text-sm mb-2"
-              dir="rtl"
-              value={String(selectedEdge.label ?? '')}
-              onChange={(e) => updateEdgeLabel(selectedEdge.id, e.target.value)}
-              placeholder="لیبل اتصال…"
-            />
+              <label className="text-[11px] text-gray-600">لیبل:</label>
+              <input
+                className="w-full border rounded px-2 py-1 text-sm mb-2"
+                dir="rtl"
+                value={String(selectedEdge.label ?? "")}
+                onChange={(e) => updateEdgeLabel(selectedEdge.id, e.target.value)}
+                placeholder="لیبل اتصال…"
+              />
 
-            <div className="text-[11px] text-gray-600 mb-1">شاخه‌ی شرط (اختیاری):</div>
-            <div className="flex gap-2 mb-2">
-              <button
-                type="button"
-                className={`px-2 py-1 text-xs rounded border ${selectedEdge.sourceHandle === 'yes' ? 'bg-emerald-50 border-emerald-300' : ''}`}
-                onClick={() => updateEdgeBranch(selectedEdge.id, 'yes')}
-              >
-                yes
-              </button>
-              <button
-                type="button"
-                className={`px-2 py-1 text-xs rounded border ${selectedEdge.sourceHandle === 'no' ? 'bg-rose-50 border-rose-300' : ''}`}
-                onClick={() => updateEdgeBranch(selectedEdge.id, 'no')}
-              >
-                no
-              </button>
-            </div>
+              <div className="text-[11px] text-gray-600 mb-1">شاخه‌ی شرط (اختیاری):</div>
+              <div className="flex gap-2 mb-2">
+                <button
+                  type="button"
+                  className={`px-2 py-1 text-xs rounded border ${selectedEdge.sourceHandle === "yes" ? "bg-emerald-50 border-emerald-300" : ""}`}
+                  onClick={() => updateEdgeBranch(selectedEdge.id, "yes")}
+                >
+                  yes
+                </button>
+                <button
+                  type="button"
+                  className={`px-2 py-1 text-xs rounded border ${selectedEdge.sourceHandle === "no" ? "bg-rose-50 border-rose-300" : ""}`}
+                  onClick={() => updateEdgeBranch(selectedEdge.id, "no")}
+                >
+                  no
+                </button>
+              </div>
 
-            <button
-              type="button"
-              className="px-2 py-1 text-xs rounded border border-red-300 text-red-600"
-              onClick={() => {
-                setEdges((eds) => eds.filter((e) => e.id !== selectedEdge.id));
-                setSelectedEdgeId(null);
-              }}
-            >
-              حذف Edge
-            </button>
-          </div>
-        ) : selectedNode ? (
-          <div className="rounded-xl border bg-white/95 backdrop-blur px-3 py-2 shadow-sm w-[260px]">
-            <div className="text-xs text-gray-500 mb-2">ویرایش نود</div>
-            <div className="text-[11px] text-gray-600 mb-1">ID: {selectedNode.id}</div>
-            <div className="text-[11px] text-gray-600 mb-2">Type: {selectedNode.type}</div>
-
-            <input
-              className="w-full border rounded px-2 py-1 text-sm"
-              dir="rtl"
-              value={selectedNode.data?.label ?? ''}
-              onChange={(e) => updateNodeLabel(selectedNode.id, e.target.value)}
-              placeholder="لیبل نود…"
-            />
-
-            <div className="flex gap-2 mt-2">
-              <button
-                type="button"
-                className="px-2 py-1 text-xs rounded border"
-                onClick={() =>
-                  setNodes((nds) =>
-                    nds.map((n) => (n.id === selectedNode.id ? { ...n, selected: false } : n))
-                  )
-                }
-              >
-                عدم انتخاب
-              </button>
               <button
                 type="button"
                 className="px-2 py-1 text-xs rounded border border-red-300 text-red-600"
                 onClick={() => {
-                  setNodes((nds) => nds.filter((n) => n.id !== selectedNode.id));
-                  setEdges((eds) =>
-                    eds.filter((e) => e.source !== selectedNode.id && e.target !== selectedNode.id)
-                  );
-                  setSelectedId(null);
+                  setEdges((eds) => eds.filter((e) => e.id !== selectedEdge.id));
+                  setSelectedEdgeId(null);
                 }}
               >
-                حذف
+                حذف Edge
               </button>
             </div>
-          </div>
-        ) : (
-          <div className="rounded-xl border bg-white/90 px-3 py-2 text-xs text-gray-500">
-            هیچ موردی انتخاب نشده
-          </div>
-        )}
-      </Panel>
+          ) : selectedNode ? (
+            <div className="rounded-xl border bg-white/95 backdrop-blur px-3 py-2 shadow-sm w-[260px]">
+              <div className="text-xs text-gray-500 mb-2">ویرایش نود</div>
+              <div className="text-[11px] text-gray-600 mb-1">ID: {selectedNode.id}</div>
+              <div className="text-[11px] text-gray-600 mb-2">Type: {selectedNode.type}</div>
 
-      <Background variant="dots" gap={22} size={1} color="#E2E8F0" />
-      <MiniMap />
-      <Controls />
-    </ReactFlow>
-  </div>
+              <input
+                className="w-full border rounded px-2 py-1 text-sm"
+                dir="rtl"
+                value={selectedNode.data?.label ?? ""}
+                onChange={(e) => updateNodeLabel(selectedNode.id, e.target.value)}
+                placeholder="لیبل نود…"
+              />
 
-  {/* کانتکست‌منو (کلیک راست) */}
-  {ctx && (
-    <div
-      className="absolute z-40 rounded-lg border bg-white shadow"
-      style={{ left: ctx.x, top: ctx.y }}
-    >
-      <button
-        type="button"
-        className="block w-full text-right px-3 py-1 text-sm hover:bg-gray-50"
-        onClick={() => {
-          const n = nodes.find((x) => x.id === ctx.nodeId);
-          if (!n) return;
-          const next = window.prompt('لیبل جدید:', n.data?.label ?? '');
-          if (next !== null) updateNodeLabel(n.id, next);
-          setCtx(null);
-        }}
-      >
-        Rename
-      </button>
+              <div className="flex gap-2 mt-2">
+                <button
+                  type="button"
+                  className="px-2 py-1 text-xs rounded border"
+                  onClick={() =>
+                    setNodes((nds) => nds.map((n) => (n.id === selectedNode.id ? { ...n, selected: false } : n)))
+                  }
+                >
+                  عدم انتخاب
+                </button>
+                <button
+                  type="button"
+                  className="px-2 py-1 text-xs rounded border border-red-300 text-red-600"
+                  onClick={() => {
+                    setNodes((nds) => nds.filter((n) => n.id !== selectedNode.id));
+                    setEdges((eds) => eds.filter((e) => e.source !== selectedNode.id && e.target !== selectedNode.id));
+                    setSelectedId(null);
+                  }}
+                >
+                  حذف
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border bg-white/90 px-3 py-2 text-xs text-gray-500">هیچ موردی انتخاب نشده</div>
+          )}
+        </Panel>
 
-      <button
-        type="button"
-        className="block w-full text-right px-3 py-1 text-sm hover:bg-gray-50"
-        onClick={() => {
-          const n = nodes.find((x) => x.id === ctx.nodeId);
-          if (!n) return;
-          const clone: Node = {
-            ...n,
-            id: `n-${Date.now()}`,
-            position: { x: n.position.x + 40, y: n.position.y + 40 },
-            selected: false,
-          };
-          setNodes((nds) => [...nds, clone]);
-          setCtx(null);
-        }}
-      >
-        Duplicate
-      </button>
-
-      <button
-        type="button"
-        className="block w-full text-right px-3 py-1 text-sm text-red-600 hover:bg-red-50"
-        onClick={() => {
-          setNodes((nds) => nds.filter((n) => n.id !== ctx.nodeId));
-          setEdges((eds) =>
-            eds.filter((e) => e.source !== ctx.nodeId && e.target !== ctx.nodeId)
-          );
-          if (selectedId === ctx.nodeId) setSelectedId(null);
-          setCtx(null);
-        }}
-      >
-        Delete
-      </button>
+        <Background variant="dots" gap={22} size={1} color="#E2E8F0" />
+        <MiniMap />
+        <Controls />
+      </ReactFlow>
     </div>
-  )}
-</div>
+
+    {/* کانتکست‌منو (کلیک راست) */}
+    {ctx && (
+      <div
+        className="absolute z-40 rounded-lg border bg-white shadow"
+        style={{ left: ctx.x, top: ctx.y }}
+      >
+        <button
+          type="button"
+          className="block w-full text-right px-3 py-1 text-sm hover:bg-gray-50"
+          onClick={() => {
+            const n = nodes.find((x) => x.id === ctx.nodeId);
+            if (!n) return;
+            const next = window.prompt("لیبل جدید:", n.data?.label ?? "");
+            if (next !== null) updateNodeLabel(n.id, next);
+            setCtx(null);
+          }}
+        >
+          Rename
+        </button>
+
+        <button
+          type="button"
+          className="block w-full text-right px-3 py-1 text-sm hover:bg-gray-50"
+          onClick={() => {
+            const n = nodes.find((x) => x.id === ctx.nodeId);
+            if (!n) return;
+            const clone: Node = {
+              ...n,
+              id: `n-${Date.now()}`,
+              position: { x: n.position.x + 40, y: n.position.y + 40 },
+              selected: false,
+            };
+            setNodes((nds) => [...nds, clone]);
+            setCtx(null);
+          }}
+        >
+          Duplicate
+        </button>
+
+        <button
+          type="button"
+          className="block w-full text-right px-3 py-1 text-sm text-red-600 hover:bg-red-50"
+          onClick={() => {
+            setNodes((nds) => nds.filter((n) => n.id !== ctx.nodeId));
+            setEdges((eds) => eds.filter((e) => e.source !== ctx.nodeId && e.target !== ctx.nodeId));
+            if (selectedId === ctx.nodeId) setSelectedId(null);
+            setCtx(null);
+          }}
+        >
+          Delete
+        </button>
+      </div>
+    )}
+  </div>
 );
 }

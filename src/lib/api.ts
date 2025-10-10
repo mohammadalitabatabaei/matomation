@@ -1,166 +1,286 @@
-// src/lib/api.ts
-/* eslint-disable no-console */
+import type {
+  JourneyPayload,
+  OneTimeCampaignPayload,
+  JourneyLiveMetrics,
+  CampaignPlanStats,
+  CampaignSummary,
+  CampaignAnalytics,
+  FunnelResult,
+  CohortResult,
+  StoDecisionResponse,
+} from "@pma/contracts";
 
-export const API_BASE = (() => {
-  const base = import.meta.env.VITE_API_URL?.trim() || "/api";
-  const ver  = import.meta.env.VITE_API_VERSION?.trim() || "v1";
-  // اطمینان از اسلش‌ها
-  const norm = (s: string) => s.replace(/\/+$/, "");
-  const left = (s: string) => (s.startsWith("/") ? s : `/${s}`);
-  const full = `${norm(base)}${left(ver)}`;
-  if (typeof window !== "undefined") {
-    console.log("API:", full);
-  }
-  return full;
-})();
+export type JourneyId = string;
 
-// Helper
-type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+const API_BASE =
+  import.meta.env.VITE_API_BASE ?? "http://localhost:3000/api/v1";
 
-async function httpRequest<T>(
-  path: string,
-  method: HttpMethod = "GET",
-  body?: unknown,
-  signal?: AbortSignal
-): Promise<T> {
-  const url =
-    path.startsWith("http") ? path : `${API_BASE}${path.startsWith("/") ? "" : "/"}${path}`;
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    headers: {
+      "Content-Type": "application/json",
+    },
+    ...init,
+  });
 
-  const headers: Record<string, string> = {};
-if (body !== undefined) headers["Content-Type"] = "application/json";
-
-const res = await fetch(url, {
-  method,
-  headers,
-  body: body === undefined ? undefined : JSON.stringify(body),
-  signal,
-});
-
-
-  // برای دیباگ، وضعیت‌ها را لاگ کن
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    const msg = `HTTP ${res.status} ${res.statusText} :: Route ${method}:${new URL(url, location.origin).pathname}`;
-    console.error(msg, text || "");
-    throw new Error(msg);
+    throw new Error(
+      `API ${init?.method ?? "GET"} ${path} failed ${res.status}: ${text}`
+    );
   }
 
-  // some endpoints may return empty
-  const ct = res.headers.get("content-type") || "";
-  if (ct.includes("application/json")) {
-    return (await res.json()) as T;
+  if (res.status === 204) {
+    return undefined as T;
   }
-  // @ts-expect-error
-  return (await res.text()) as T;
+
+  return (await res.json()) as T;
 }
 
-/** ===== API FNS ===== */
+type FlowNode = {
+  id: string;
+  type?: string;
+  position: { x: number; y: number };
+  data?: Record<string, unknown>;
+  sourcePosition?: string;
+  targetPosition?: string;
+};
 
-// util: تشخیص 404 از متن خطا
-function is404(err: unknown) {
-  return String((err as any)?.message || "").includes("404");
+type FlowEdge = {
+  id: string;
+  source: string;
+  target: string;
+  label?: string;
+  sourceHandle?: string | null;
+  targetHandle?: string | null;
+  type?: string;
+  animated?: boolean;
+};
+
+function mapNodeToApi(node: FlowNode) {
+  return {
+    id: node.id,
+    type: node.type ?? "default",
+    cfg: {
+      data: node.data ?? {},
+      position: node.position,
+      sourcePosition: node.sourcePosition,
+      targetPosition: node.targetPosition,
+    },
+  };
 }
 
-// util: کلیدهای ذخیره‌سازی لوکال
-function lsKey(...parts: string[]) {
-  return ["journey", ...parts].join(":");
+function mapEdgeToApi(edge: FlowEdge) {
+  return {
+    from: edge.source,
+    to: edge.target,
+    cond: {
+      label: edge.label,
+      sourceHandle: edge.sourceHandle,
+      targetHandle: edge.targetHandle,
+    },
+  };
 }
 
+function mapNodeFromApi(node: any): FlowNode {
+  const cfg = node?.cfg ?? {};
+  return {
+    id: node.id,
+    type: node.type ?? "default",
+    position: cfg.position ?? { x: 0, y: 0 },
+    data: cfg.data ?? {},
+    sourcePosition: cfg.sourcePosition,
+    targetPosition: cfg.targetPosition,
+  };
+}
 
-// Health/Ping
+function mapEdgeFromApi(edge: any): FlowEdge {
+  const cond = edge?.condition ?? edge?.cond ?? {};
+  return {
+    id: `${edge.fromNodeId ?? edge.from}-${edge.toNodeId ?? edge.to}`,
+    source: edge.fromNodeId ?? edge.from,
+    target: edge.toNodeId ?? edge.to,
+    label: cond.label ?? cond?.label ?? cond?.text,
+    sourceHandle: cond.sourceHandle ?? null,
+    targetHandle: cond.targetHandle ?? null,
+  };
+}
+
 export async function health() {
-  return httpRequest<{ ok: boolean }>("/health", "GET");
-}
-// برای سازگاری با کدهای فعلی
-export async function ping() {
-  return health();
+  return request("/health");
 }
 
-// Catalog
 export async function listSegments() {
-  return httpRequest<any[]>("/segments", "GET");
+  const res = await request<{ data: any[] }>("/segments");
+  return res.data;
 }
+
+export async function createSegment(payload: {
+  name: string;
+  definition: string;
+  description?: string;
+}) {
+  return request("/segments", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function listTemplates() {
-  return httpRequest<any[]>("/templates", "GET");
+  const res = await request<{ data: any[] }>("/templates");
+  return res.data;
 }
 
-// Journey
-export async function getJourney(journeyId: string) {
-  return httpRequest<any>(`/journeys/${journeyId}`, "GET");
+export async function listCampaigns() {
+  const res = await request<{ data: any[] }>("/campaigns");
+  return res.data;
 }
-export async function getJourneyState(journeyId: string) {
-  return httpRequest<any>(`/journeys/${journeyId}/state`, "GET");
+
+export async function createOneTimeCampaign(payload: OneTimeCampaignPayload) {
+  return request<{ campaign: any; stats: CampaignPlanStats }>("/campaigns/one-time", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
-export async function listJourneyLogs(journeyId: string, limit = 100) {
-  const qs = new URLSearchParams({ limit: String(limit) }).toString();
-  return httpRequest<any[]>(`/journeys/${journeyId}/logs?${qs}`, "GET");
-}
-export async function saveVersion(journeyId: string, payload: any) {
-  const attempts = [
-    () => httpRequest(`/journeys/${journeyId}/versions`, "POST", payload),
-    () => httpRequest(`/journeys/${journeyId}/version`, "PUT", payload),
-    () => httpRequest(`/journeys/${journeyId}/save`, "POST", payload),
-  ];
-  
-for (const run of attempts) {
-    try {
-      const res = await run();
-      // موفق روی سرور
-      return { ok: true, remote: true, res };
-    } catch (e) {
-      if (!is404(e)) throw e; // خطاهای غیر 404 رو پاس بده بیرون
-      // اگر 404 بود برو تلاش بعدی
+
+export async function previewOneTimeCampaign(payload: OneTimeCampaignPayload) {
+  const res = await request<{ stats: CampaignPlanStats }>(
+    "/campaigns/one-time/preview",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
     }
-  }
-
-  // هیچ مسیری روی سرور نبود → لوکال ذخیره کن
-  try {
-    localStorage.setItem(lsKey(journeyId, "version"), JSON.stringify({
-      payload,
-      savedAt: Date.now(),
-    }));
-  } catch {}
-  return { ok: true, remote: false }; // به UI بگو محلی ذخیره شد
+  );
+  return res.stats;
 }
 
-export async function startJourney(id: string, data: any = {}) {
-  return httpRequest(`/journeys/${id}/start`, "POST", data);
-}
-export async function stopJourney(id: string, data: any = {}) {
-  return httpRequest(`/journeys/${id}/stop`, "POST", data);
+export async function getCampaignSummary(id: string): Promise<CampaignSummary> {
+  return request(`/analytics/campaigns/${encodeURIComponent(id)}/summary`);
 }
 
-export async function updateJourneyMeta(journeyId: string, patch: any) {
-  // 1) سعی کن روی سرور
-  try {
-    const res = await httpRequest(`/journeys/${journeyId}`, "PATCH", patch);
-    return { ok: true, remote: true, res };
-  } catch (e) {
-    if (!is404(e)) throw e;
-  }
-
-  try {
-    const res = await httpRequest(`/journeys/${journeyId}`, "POST", patch);
-    return { ok: true, remote: true, res };
-  } catch (e2) {
-    if (!is404(e2)) throw e2;
-  }
-
-  // 2) اگر سرور مسیر نداشت، لوکال ذخیره کن
-  try {
-    const key = lsKey(journeyId, "meta");
-    const prev = JSON.parse(localStorage.getItem(key) || "{}");
-    const next = { ...prev, ...patch, savedAt: Date.now() };
-    localStorage.setItem(key, JSON.stringify(next));
-  } catch {}
-  return { ok: true, remote: false };
+export async function getCampaignSends(id: string, limit = 100) {
+  const res = await request<{ data: any[] }>(
+    `/campaigns/${encodeURIComponent(id)}/sends?limit=${limit}`
+  );
+  return res.data;
 }
 
+export async function saveJourney(payload: {
+  id?: string;
+  title: string;
+  nodes: FlowNode[];
+  edges: FlowEdge[];
+}): Promise<{ id: JourneyId }> {
+  const body: JourneyPayload = {
+    name: payload.title,
+    canvas: payload.nodes.map(mapNodeToApi),
+    edges: payload.edges.map(mapEdgeToApi),
+  };
 
+  const path = payload.id
+    ? `/journeys/${encodeURIComponent(payload.id)}`
+    : "/journeys";
 
-// ابزار دیباگ دلخواه
-export function debugEnter(label: string, data?: unknown) {
-  if (import.meta.env.DEV) {
-    console.log(`[debug:${label}]`, data ?? "");
-  }
+  const method = payload.id ? "PUT" : "POST";
+
+  const res = await request<any>(path, {
+    method,
+    body: JSON.stringify(body),
+  });
+
+  return { id: res.id ?? payload.id };
 }
+
+export async function getJourney(id: JourneyId) {
+  const journey = await request<any>(`/journeys/${encodeURIComponent(id)}`);
+  const def = journey.definition ?? {};
+  return {
+    id: journey.id,
+    title: journey.name,
+    nodes: Array.isArray(def.nodes)
+      ? def.nodes.map(mapNodeFromApi)
+      : [],
+    edges: Array.isArray(def.edges)
+      ? def.edges.map(mapEdgeFromApi)
+      : [],
+  };
+}
+
+export async function listJourneys() {
+  const res = await request<{ data: any[] }>("/journeys");
+  return res.data.map((j) => ({
+    id: j.id,
+    title: j.name,
+    status: j.status,
+  }));
+}
+
+export async function getJourneyLive(id: JourneyId): Promise<JourneyLiveMetrics> {
+  return request(`/journeys/${encodeURIComponent(id)}/live`);
+}
+
+export async function listJourneyLogs(id: JourneyId, limit = 100) {
+  const res = await request<{ data: any[] }>(
+    `/journeys/${encodeURIComponent(id)}/logs?limit=${limit}`
+  );
+  return res.data.map((log) => ({
+    ts: log.createdAt,
+    level: log.level,
+    message: log.message,
+    details: log.details,
+  }));
+}
+
+export async function triggerJourney(payload: {
+  id: JourneyId;
+}): Promise<{ ok: true }> {
+  return request(`/journeys/${encodeURIComponent(payload.id)}/trigger`, {
+    method: "POST",
+  });
+}
+
+export async function listCampaignAnalytics(): Promise<CampaignAnalytics[]> {
+  const res = await request<{ data: CampaignAnalytics[] }>(`/analytics/campaigns`);
+  return res.data;
+}
+
+export async function runFunnel(payload: {
+  stages: Array<{ name: string; event: string; windowDays?: number }>;
+  start?: string;
+  end?: string;
+}): Promise<FunnelResult> {
+  return request("/analytics/funnels", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function runCohorts(payload: {
+  metricEvent: string;
+  periods?: number;
+  interval?: "week" | "month";
+}): Promise<CohortResult> {
+  return request("/analytics/cohorts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listStoDecisions(params: {
+  entityType?: string;
+  entityId?: string;
+  userId?: string;
+  limit?: number;
+  offset?: number;
+} = {}): Promise<StoDecisionResponse> {
+  const q = new URLSearchParams();
+  if (params.entityType) q.set("entityType", params.entityType);
+  if (params.entityId) q.set("entityId", params.entityId);
+  if (params.userId) q.set("userId", params.userId);
+  if (typeof params.limit === "number") q.set("limit", String(params.limit));
+  if (typeof params.offset === "number") q.set("offset", String(params.offset));
+  const suffix = q.toString() ? `?${q.toString()}` : "";
+  return request(`/analytics/sto-decisions${suffix}`);
+}
+
+export { API_BASE };

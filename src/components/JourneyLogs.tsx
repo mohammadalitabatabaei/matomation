@@ -12,7 +12,7 @@ export default function JourneyLogs({ journeyId = DEFAULT_ID }: { journeyId?: st
     const tick = async () => {
       try {
         const data = await listJourneyLogs(journeyId, 50);
-        if (alive) setItems(data.items || []);
+        if (alive) setItems(Array.isArray(data) ? data : []);
       } catch {}
     };
     tick();

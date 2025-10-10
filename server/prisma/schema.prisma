@@ -7,33 +7,329 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum Channel {
+  EMAIL
+  SMS
+  PUSH
+  WEB_PUSH
+  WHATSAPP
+  IN_APP
+  ON_SITE
+  SLACK
+}
+
+enum CampaignKind {
+  ONE_TIME
+  TRIGGERED
+  RECURRING
+}
+
+enum CampaignStatus {
+  DRAFT
+  SCHEDULED
+  RUNNING
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
+enum SendStatus {
+  PENDING
+  SCHEDULED
+  SKIPPED
+  SENT
+  FAILED
+}
+
+enum SkipReason {
+  NONE
+  DND_ACTIVE
+  FREQUENCY_CAP
+  CONTROL_GROUP
+  UNREACHABLE
+  USER_SUPPRESSED
+  PROVIDER_ERROR
+  UNKNOWN
+}
+
+enum JourneyStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+
+enum TripStatus {
+  RUNNING
+  COMPLETED
+  EXITED
+  FAILED
+  CANCELLED
+}
+
+enum TripExitReason {
+  COMPLETED
+  CONDITION_FAILED
+  EXIT_NODE
+  ERROR
+  TIMEOUT
+  CANCELLED
+  CONTROL_GROUP
+}
+
+model User {
+  id          String                 @id @default(cuid())
+  externalId  String?                @unique
+  email       String?                @unique
+  phone       String?                @unique
+  timezone    String?                @default("UTC")
+  locale      String?                @default("en")
+  attributes  Json?
+  createdAt   DateTime               @default(now())
+  updatedAt   DateTime               @updatedAt
+  events      Event[]
+  channels    UserChannelPreference[]
+  journeys    JourneyTrip[]
+  campaignSends CampaignSend[]
+  controlAssignments CampaignControlAssignment[]
+}
+
+model UserChannelPreference {
+  id           String   @id @default(cuid())
+  userId       String
+  channel      Channel
+  reachable    Boolean  @default(true)
+  consent      Boolean  @default(true)
+  dndStart     String?
+  dndEnd       String?
+  minGapMinutes Int?    @default(0)
+  lastUpdated  DateTime @default(now())
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, channel])
+}
+
+model Event {
+  id         String   @id @default(cuid())
+  userId     String?
+  anonymousId String?
+  name       String
+  occurredAt DateTime
+  properties Json?
+  device     Json?
+  source     String?
+  createdAt  DateTime @default(now())
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, occurredAt])
+  @@index([name, occurredAt])
+}
+
 model Segment {
-  id   String @id @default(cuid())
-  name String
-  createdAt DateTime @default(now())
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  definition  String
+  compiledSql String?
+  metadata    Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  campaigns   Campaign[]
 }
 
 model Template {
-  id      String  @id @default(cuid())
-  channel String?
-  title   String?
-  body    String?
+  id        String   @id @default(cuid())
+  name      String
+  channel   Channel
+  type      String   @default("marketing")
+  subject   String?
+  body      Json?
+  metadata  Json?
   createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  campaigns Campaign[]
+}
+
+model Campaign {
+  id             String         @id @default(cuid())
+  name           String
+  kind           CampaignKind
+  channel        Channel
+  status         CampaignStatus @default(DRAFT)
+  segmentId      String
+  templateId     String
+  scheduleType   String         @default("now")
+  scheduledAt    DateTime?
+  userLocalSend  Boolean        @default(false)
+  stoEnabled     Boolean        @default(false)
+  dndStart       String?
+  dndEnd         String?
+  frequencyConfig Json?
+  controlGroup   Json?
+  metadata       Json?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  segment        Segment        @relation(fields: [segmentId], references: [id], onDelete: Restrict)
+  template       Template       @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  sends          CampaignSend[]
+  controlAssignments CampaignControlAssignment[]
+}
+
+model CampaignSend {
+  id           String      @id @default(cuid())
+  campaignId   String
+  userId       String
+  journeyTripId String?
+  channel      Channel
+  status       SendStatus  @default(PENDING)
+  skipReason   SkipReason? @default(NONE)
+  scheduledFor DateTime?
+  sentAt       DateTime?
+  metadata     Json?
+  createdAt    DateTime    @default(now())
+
+  campaign     Campaign    @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  journeyTrip  JourneyTrip? @relation("JourneyTripSends", fields: [journeyTripId], references: [id], onDelete: SetNull)
+
+  @@index([campaignId])
+  @@index([userId, campaignId])
+}
+
+model CampaignControlAssignment {
+  id          String   @id @default(cuid())
+  campaignId  String
+  userId      String
+  bucket      String
+  assignedAt  DateTime @default(now())
+
+  campaign    Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, userId])
 }
 
 model Journey {
-  id      String @id @default(cuid())
-  name    String
-  // nodes و edges را به‌صورت JSON نگه می‌داریم
-  nodes   Json
-  edges   Json?
-  createdAt DateTime @default(now())
+  id          String        @id @default(cuid())
+  name        String
+  status      JourneyStatus @default(DRAFT)
+  definition  Json
+  metadata    Json?
+  stoEnabled  Boolean       @default(false)
+  caps        Json?
+  controlGroup Json?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  nodes       JourneyNode[]
+  edges       JourneyEdge[]
+  trips       JourneyTrip[]
+  logs        JourneyLog[]
 }
 
-model Log {
+model JourneyNode {
   id        String   @id @default(cuid())
   journeyId String
-  level     String
-  message   String
-  ts        DateTime @default(now())
+  nodeId    String
+  kind      String
+  config    Json?
+  createdAt DateTime @default(now())
+
+  journey   Journey  @relation(fields: [journeyId], references: [id], onDelete: Cascade)
+
+  @@unique([journeyId, nodeId])
+}
+
+model JourneyEdge {
+  id         String   @id @default(cuid())
+  journeyId  String
+  fromNodeId String
+  toNodeId   String
+  condition  Json?
+
+  journey Journey @relation(fields: [journeyId], references: [id], onDelete: Cascade)
+
+  @@index([journeyId])
+}
+
+model JourneyTrip {
+  id          String        @id @default(cuid())
+  journeyId   String
+  userId      String
+  status      TripStatus    @default(RUNNING)
+  exitReason  TripExitReason?
+  startedAt   DateTime      @default(now())
+  completedAt DateTime?
+  metadata    Json?
+
+  journey     Journey       @relation(fields: [journeyId], references: [id], onDelete: Cascade)
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  nodeVisits  JourneyNodeVisit[]
+  campaignSends CampaignSend[] @relation("JourneyTripSends")
+  logs        JourneyLog[]
+
+  @@index([journeyId])
+  @@index([userId])
+}
+
+model JourneyNodeVisit {
+  id        String   @id @default(cuid())
+  tripId    String
+  nodeId    String
+  kind      String
+  status    String
+  enteredAt DateTime @default(now())
+  exitedAt  DateTime?
+  data      Json?
+
+  trip      JourneyTrip @relation(fields: [tripId], references: [id], onDelete: Cascade)
+
+  @@index([tripId, nodeId])
+}
+
+model JourneyLog {
+  id         String   @id @default(cuid())
+  journeyId  String
+  tripId     String?
+  level      String
+  message    String
+  details    Json?
+  createdAt  DateTime @default(now())
+
+  journey Journey @relation(fields: [journeyId], references: [id], onDelete: Cascade)
+  trip    JourneyTrip? @relation(fields: [tripId], references: [id], onDelete: SetNull)
+
+  @@index([journeyId, createdAt])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  actorEmail String?
+  scope     String
+  scopeId   String?
+  action    String
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  @@index([scope, scopeId])
+  @@index([createdAt])
+}
+
+model StoDecision {
+  id          String   @id @default(cuid())
+  entityType  String
+  entityId    String
+  userId      String
+  baselineAt  DateTime
+  chosenAt    DateTime
+  upliftScore Float?
+  reason      String?
+  metadata    Json?
+  createdAt   DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([userId])
+  @@index([createdAt])
 }

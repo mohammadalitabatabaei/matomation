@@ -1,230 +1,200 @@
-// server/src/worker.ts
-import "dotenv/config";
-import { Worker, Queue, QueueEvents, JobsOptions } from "bullmq";
+import { Worker } from "bullmq";
+import { SkipReason, Channel } from "@prisma/client";
+import { campaignQueue, connection, defaultJobOpts } from "./lib/redis";
 import { prisma } from "./lib/prisma";
-import { journeyQueue, defaultJobOpts, connection } from "./lib/redis";
-import { sendEmail, sendSMS } from "./lib/channels";
+import { logger } from "./logger";
+import { getEmailProvider } from "./providers/email";
+import { getSmsProvider } from "./providers/sms";
+import { isWithinDnd } from "./services/dnd";
+import { checkFrequencyCap } from "./services/frequency-cap";
+import { processJourneyJob } from "./services/journey-engine";
 
-type GraphNode = {
-  id: string;
-  type: string; // 'trigger' | 'default' | 'delay' | ...
-  position?: { x: number; y: number };
-  data?: any;
-};
-type GraphEdge = {
-  id: string;
-  source: string;
-  target: string;
-  label?: string; // "yes", "no", "all" ...
-};
+let campaignWorker: Worker | null = null;
+let journeyWorker: Worker | null = null;
 
-async function getLatestGraph(journeyId: string) {
-  const v = await prisma.journeyVersion.findFirst({
-    where: { journeyId },
-    orderBy: { createdAt: "desc" },
-  });
-  if (!v) return { nodes: [] as GraphNode[], edges: [] as GraphEdge[] };
-  return {
-    nodes: (v.nodes as any as GraphNode[]) ?? [],
-    edges: (v.edges as any as GraphEdge[]) ?? [],
-  };
+function ensureContact(channel: Channel, user: { email?: string | null; phone?: string | null }) {
+  if (channel === "EMAIL") return Boolean(user.email);
+  if (channel === "SMS" || channel === "WHATSAPP") return Boolean(user.phone);
+  return true;
 }
 
-function nextNodes(fromId: string, edges: GraphEdge[]): GraphEdge[] {
-  return edges.filter((e) => e.source === fromId);
-}
+export function startCampaignWorker() {
+  if (campaignWorker) return campaignWorker;
 
-async function ensureInstance(journeyId: string, customerId: string) {
-  // اگر قبلاً وجود داشت، همون را برگردون
-  const exists = await prisma.journeyInstance.findFirst({
-    where: { journeyId, customerId, status: { in: ["ACTIVE"] } },
-  });
-  if (exists) return exists;
+  const emailProvider = getEmailProvider();
+  const smsProvider = getSmsProvider();
 
-  return prisma.journeyInstance.create({
-    data: { journeyId, customerId, status: "ACTIVE" },
-  });
-}
-
-async function completeInstance(journeyId: string, customerId: string) {
-  await prisma.journeyInstance.updateMany({
-    where: { journeyId, customerId, status: "ACTIVE" },
-    data: { status: "COMPLETED" },
-  });
-}
-
-async function recordStep(
-  instanceId: string,
-  nodeId: string,
-  name: string,
-  status: "DONE" | "SKIPPED" | "FAILED",
-  meta?: any
-) {
-  await prisma.journeyStep.create({
-    data: {
-      instanceId,
-      nodeId,
-      name,
-      status,
-      meta: meta ?? {},
-    },
-  });
-}
-
-/**
- * اجرای اکشن‌های نود از نوع default با data.kind = 'email' | 'sms'
- * - برای email: نیاز به templateId یا subject/html/text دارد
- * - برای sms: نیاز به text یا template
- */
-async function executeActionNode(
-  node: GraphNode,
-  customer: { email?: string | null; phone?: string | null; firstName?: string | null; lastName?: string | null }
-) {
-  const kind = node.data?.kind as string | undefined;
-
-  if (kind === "email") {
-    // اولویت: templateId -> (subject/html/text) داخل نود
-    let subject = node.data?.subject as string | undefined;
-    let html = node.data?.html as string | undefined;
-    let text = node.data?.text as string | undefined;
-
-    const templateId = node.data?.templateId as string | undefined;
-    if (templateId) {
-      const t = await prisma.template.findUnique({ where: { id: templateId } });
-      if (t && t.type === "EMAIL") {
-        subject = subject ?? t.subject ?? undefined;
-        html = html ?? t.html ?? undefined;
-        text = text ?? t.text ?? undefined;
+  campaignWorker = new Worker(
+    "pma-campaign",
+    async (job) => {
+      const sendId = job.data?.sendId as string | undefined;
+      if (!sendId) {
+        logger.warn({ jobId: job.id }, "campaign job missing sendId");
+        return;
       }
-    }
 
-    // رندر ساده متغیرها (خیلی اولیه)
-    const fullName = [customer.firstName, customer.lastName].filter(Boolean).join(" ").trim();
-    const vars: Record<string, string> = {
-      "{{firstName}}": customer.firstName ?? "",
-      "{{lastName}}": customer.lastName ?? "",
-      "{{fullName}}": fullName,
-    };
-    const render = (s?: string) =>
-      (s ?? "").replace(/\{\{firstName\}\}|\{\{lastName\}\}|\{\{fullName\}\}/g, (m) => vars[m] ?? "");
-
-    if (customer.email) {
-      await sendEmail({
-        to: customer.email,
-        subject: render(subject ?? "بدون عنوان"),
-        html: html ? render(html) : undefined,
-        text: text ? render(text) : undefined,
+      const send = await prisma.campaignSend.findUnique({
+        where: { id: sendId },
+        include: {
+          campaign: { include: { template: true } },
+          user: { include: { channels: true } },
+        },
       });
-    }
-    return;
-  }
 
-  if (kind === "sms") {
-    // از template یا text خود نود
-    let text = node.data?.text as string | undefined;
-    const templateId = node.data?.templateId as string | undefined;
-    if (!text && templateId) {
-      const t = await prisma.template.findUnique({ where: { id: templateId } });
-      if (t && t.type === "SMS") text = t.text ?? undefined;
-    }
-    if (customer.phone && text) {
-      await sendSMS({ to: customer.phone, text });
-    }
-    return;
-  }
+      if (!send) {
+        logger.warn({ sendId }, "campaign send not found");
+        return;
+      }
 
-  // انواع دیگر (delay/branch/...) فعلاً no-op
-}
+      if (send.status !== "SCHEDULED") {
+        logger.debug({ sendId, status: send.status }, "ignoring non-scheduled send");
+        return;
+      }
 
-async function runGraphOnce(journeyId: string, customerId: string) {
-  // این تابع: trigger -> first edge -> default action -> complete
-  const { nodes, edges } = await getLatestGraph(journeyId);
-  if (!nodes.length) return;
+      const now = new Date();
+      if (send.scheduledFor && send.scheduledFor.getTime() - now.getTime() > 1_000) {
+        const delay = send.scheduledFor.getTime() - Date.now();
+        await campaignQueue.add(
+          "dispatch",
+          { sendId },
+          { ...defaultJobOpts, delay }
+        );
+        return;
+      }
 
-  // اینستنس را فعال/ایجاد کن
-  const inst = await ensureInstance(journeyId, customerId);
+      const user = send.user;
+      const campaign = send.campaign;
+      const channelPref = user.channels.find((p) => p.channel === send.channel);
+      const timezone = user.timezone || "UTC";
 
-  // پیدا کردن trigger
-  const trigger = nodes.find((n) => n.type === "trigger");
-  if (!trigger) return;
+      const dndWindows = [
+        { start: campaign.dndStart, end: campaign.dndEnd },
+        { start: channelPref?.dndStart, end: channelPref?.dndEnd },
+      ].filter((w) => w.start || w.end);
 
-  // بعدی‌های ترایگر
-  const outs = nextNodes(trigger.id, edges);
-  if (!outs.length) {
-    await recordStep(inst.id, trigger.id, "trigger", "DONE");
-    await completeInstance(journeyId, customerId);
-    return;
-  }
+      if (dndWindows.length && isWithinDnd(now, timezone, dndWindows)) {
+        await prisma.campaignSend.update({
+          where: { id: send.id },
+          data: { status: "SKIPPED", skipReason: SkipReason.DND_ACTIVE },
+        });
+        logger.info({ sendId: send.id }, "skipped due to DND");
+        return;
+      }
 
-  // فعلاً تنها اولین شاخه را می‌رویم (label=all)
-  const edge = outs[0];
-  const next = nodes.find((n) => n.id === edge.target);
-  await recordStep(inst.id, trigger.id, "trigger", "DONE", { via: edge.label ?? "all" });
+      const freqResult = await checkFrequencyCap({
+        prisma,
+        userId: user.id,
+        channel: send.channel,
+        when: now,
+        timezone,
+        config: (campaign.frequencyConfig as any) || null,
+      });
 
-  // اطلاعات مشتری
-  const c = await prisma.customer.findUnique({
-    where: { id: customerId },
-    select: { email: true, phone: true, firstName: true, lastName: true },
+      if (!freqResult.ok) {
+        await prisma.campaignSend.update({
+          where: { id: send.id },
+          data: { status: "SKIPPED", skipReason: SkipReason.FREQUENCY_CAP },
+        });
+        logger.info({ sendId: send.id }, "skipped due to frequency cap");
+        return;
+      }
+
+      if (!ensureContact(send.channel, user)) {
+        await prisma.campaignSend.update({
+          where: { id: send.id },
+          data: { status: "SKIPPED", skipReason: SkipReason.UNREACHABLE },
+        });
+        return;
+      }
+
+      try {
+        switch (send.channel) {
+          case "EMAIL":
+            await emailProvider.send({
+              to: user.email!,
+              subject: campaign.template?.subject || campaign.name,
+              html: (campaign.template?.body as any)?.html,
+              text: (campaign.template?.body as any)?.text,
+            });
+            break;
+          case "SMS":
+          case "WHATSAPP":
+            await smsProvider.send({ to: user.phone!, text: campaign.name });
+            break;
+          default:
+            logger.info({ sendId: send.id, channel: send.channel }, "simulated delivery for channel");
+        }
+
+        await prisma.campaignSend.update({
+          where: { id: send.id },
+          data: { status: "SENT", sentAt: now },
+        });
+
+        const remaining = await prisma.campaignSend.count({
+          where: { campaignId: campaign.id, status: "SCHEDULED" },
+        });
+        if (remaining === 0) {
+          await prisma.campaign.update({
+            where: { id: campaign.id },
+            data: { status: "COMPLETED" },
+          });
+        }
+      } catch (error) {
+        logger.error({ error, sendId: send.id }, "campaign delivery failed");
+        await prisma.campaignSend.update({
+          where: { id: send.id },
+          data: { status: "FAILED", skipReason: SkipReason.PROVIDER_ERROR, metadata: { error: String(error) } },
+        });
+      }
+    },
+    { connection }
+  );
+
+  campaignWorker.on("failed", (job, err) => {
+    logger.error({ jobId: job?.id, err }, "campaign worker job failed");
   });
 
-  if (!c) {
-    await recordStep(inst.id, edge.target, "missing customer", "FAILED");
-    await completeInstance(journeyId, customerId);
-    return;
-  }
+  campaignWorker.on("completed", (job) => {
+    logger.debug({ jobId: job.id }, "campaign worker job completed");
+  });
 
-  if (next) {
-    if (next.type === "default") {
-      await executeActionNode(next, c);
-      await recordStep(inst.id, next.id, "action", "DONE", { kind: next.data?.kind });
-    } else {
-      // delay/branch/...
-      await recordStep(inst.id, next.id, "node", "SKIPPED", { type: next.type });
-    }
-  }
-
-  // در این نسخه ساده، بعد از اجرای اولین اکشن، تمام می‌کنیم
-  await completeInstance(journeyId, customerId);
+  logger.info("campaign worker started");
+  return campaignWorker;
 }
 
-// --- Worker job handlers ---
+export async function stopCampaignWorker() {
+  if (campaignWorker) {
+    await campaignWorker.close();
+    campaignWorker = null;
+  }
+}
 
-// 1) وقتی مشتری وارد جرنی می‌شود
-const workerEnter = new Worker(
-  "journey",
-  async (job) => {
-    if (job.name === "journey:enter") {
-      const { journeyId, customerId } = job.data as { journeyId: string; customerId: string };
-      // متریک entered/active را آپدیت می‌کنیم (best-effort)
-      await prisma.journeyRunMetric.upsert({
-        where: { journeyId },
-        create: { journeyId, entered: 1, active: 1, exited: 0 },
-        update: { entered: { increment: 1 }, active: { increment: 1 } },
-      });
-      // اجرای گراف
-      await runGraphOnce(journeyId, customerId);
-      // بعد از پایان، active-- و exited++
-      await prisma.journeyRunMetric.update({
-        where: { journeyId },
-        data: { active: { decrement: 1 }, exited: { increment: 1 } },
-      });
-    }
+export function startJourneyWorker() {
+  if (journeyWorker) return journeyWorker;
 
-    if (job.name === "journey:start") {
-      const { journeyId } = job.data as { journeyId: string };
-      // برای job schedule شده‌ی start (اگر گذاشته باشیم)
-      // اینجا فعلاً no-op چون endpoint /start همین کار را می‌کند
-    }
-  },
-  { connection }
-);
+  journeyWorker = new Worker(
+    "pma-journey",
+    async (job) => {
+      await processJourneyJob(job);
+    },
+    { connection }
+  );
 
-// اگر دوست داشتی، رویدادهای صف را لاگ کن
-const events = new QueueEvents("journey", { connection });
-events.on("completed", ({ jobId }) => console.log("[queue] completed", jobId));
-events.on("failed", ({ jobId, failedReason }) =>
-  console.log("[queue] failed", jobId, failedReason)
-);
+  journeyWorker.on("failed", (job, err) => {
+    logger.error({ jobId: job?.id, err }, "journey worker job failed");
+  });
 
-// خود صف را export نمی‌کنیم چون از lib/redis می‌آید.
-console.log("Worker up.");
+  journeyWorker.on("completed", (job) => {
+    logger.debug({ jobId: job.id }, "journey worker job completed");
+  });
+
+  logger.info("journey worker started");
+  return journeyWorker;
+}
+
+export async function stopJourneyWorker() {
+  if (journeyWorker) {
+    await journeyWorker.close();
+    journeyWorker = null;
+  }
+}

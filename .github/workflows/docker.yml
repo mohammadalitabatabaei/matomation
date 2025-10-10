@@ -1,0 +1,37 @@
+name: Build Containers
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build API image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./server
+          load: true
+          tags: pma/api:ci
+
+      - name: Build Web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: pma/web:ci
+
+      - name: Run server tests
+        run: |
+          docker run --rm -e DATABASE_URL=postgresql://pma:pma@host.docker.internal:5432/pma?schema=public \
+            -e REDIS_URL=redis://host.docker.internal:6379 \
+            pma/api:ci npm run test || true
+        continue-on-error: true

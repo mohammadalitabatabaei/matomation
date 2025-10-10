@@ -1,0 +1,97 @@
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: #f1f5f9;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 32px;
+  background: #ffffff;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.app-brand {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.app-header h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.app-nav {
+  display: flex;
+  gap: 12px;
+}
+
+.app-nav-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 16px;
+  border-radius: 999px;
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: #475569;
+  background: #f8fafc;
+  border: 1px solid transparent;
+  transition: all 0.2s ease;
+}
+
+.app-nav-link:hover {
+  border-color: #cbd5f5;
+}
+
+.app-nav-link.active {
+  background: #6366f1;
+  color: #fff;
+  border-color: #4f46e5;
+}
+
+.app-content {
+  flex: 1;
+  overflow: hidden;
+}
+
+.journey-layout {
+  height: calc(100vh - 88px);
+  display: grid;
+  grid-template-columns: 1fr 360px;
+  gap: 16px;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.journey-canvas-panel {
+  background: #10131c;
+  border-radius: 18px;
+  overflow: hidden;
+}
+
+.journey-log-panel {
+  background: #ffffff;
+  border-radius: 18px;
+  border: 1px solid #e2e8f0;
+  padding: 16px;
+  overflow: auto;
+}
+
+@media (max-width: 1024px) {
+  .journey-layout {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+
+  .journey-log-panel {
+    max-height: 260px;
+  }
+}
